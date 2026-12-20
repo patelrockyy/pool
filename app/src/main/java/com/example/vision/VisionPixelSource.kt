@@ -57,7 +57,7 @@ object ColorMath {
         val h = hsv[0]
         val s = hsv[1]
         val v = hsv[2]
-        return h in 105f..215f && s >= 0.28f && v in 0.16f..0.78f
+        return h in 100f..178f && s >= 0.26f && v in 0.16f..0.80f
     }
 
     fun isWhitePixel(hsv: FloatArray): Boolean = hsv[1] < 0.24f && hsv[2] > 0.72f

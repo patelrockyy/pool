@@ -272,11 +272,11 @@ fun HomeScreen(
                     valueRange = 0.35f..1.00f
                 )
 
-                Text("Floating panel width: ${settings.floatingPanelWidthDp} dp", style = MaterialTheme.typography.bodySmall)
+                Text("Floating top bar width: ${settings.floatingPanelWidthDp} dp", style = MaterialTheme.typography.bodySmall)
                 Slider(
                     value = settings.floatingPanelWidthDp.toFloat(),
                     onValueChange = { v -> onUpdateSettings { it.copy(floatingPanelWidthDp = v.toInt()) } },
-                    valueRange = 228f..360f
+                    valueRange = 240f..380f
                 )
 
                 Text("Cushion angle-loss trim: ${"%.2f".format(settings.cushionAngleLossScale)}×", style = MaterialTheme.typography.bodySmall, color = CueCyan)

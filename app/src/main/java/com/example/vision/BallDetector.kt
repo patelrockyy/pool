@@ -7,11 +7,12 @@ import com.example.physics.PocketId
 import com.example.physics.TableGeometry
 import com.example.physics.TableScreenBounds
 import kotlin.math.max
-import kotlin.math.min
 
 /**
  * Connected-component ball detector running 100% locally inside inner-nose table bounds.
- * Includes pocket-cutout shadow rejection and 8-Ball / 9-Ball identity classification.
+ * Applies a 3x3 thick-core filter to sever thin aiming lines & cue shafts from ball discs,
+ * samples color ratios from the un-eroded disc pixels, rejects dark pocket cutouts,
+ * and separates low-chroma white cue balls from striped 9-balls/solids.
  */
 class BallDetector {
 
@@ -21,6 +22,7 @@ class BallDetector {
         val areaPx: Float,
         val whiteRatio: Float,
         val darkRatio: Float,
+        val chromRatio: Float,
         val avgVal: Float,
         val dominantColorArgb: Int,
         val dominantHue: Float,
@@ -43,6 +45,7 @@ class BallDetector {
         val gridW = max(1, ((endX - startX) / step) + 1)
         val gridH = max(1, ((endY - startY) / step) + 1)
         val isFg = BooleanArray(gridW * gridH)
+        val coreFg = BooleanArray(gridW * gridH)
         val visited = BooleanArray(gridW * gridH)
         val hsv = FloatArray(3)
 
@@ -57,7 +60,34 @@ class BallDetector {
             }
         }
 
-        val minArea = 0.85f * expectedRadiusPx * expectedRadiusPx
+        // Sever thin 1-2 cell aiming lines and cue shafts while keeping thick circular ball cores.
+        val minNeighbors = when {
+            expectedRadiusPx >= 6f -> 6
+            expectedRadiusPx >= 3.5f -> 5
+            else -> 4
+        }
+        for (gy in 0 until gridH) {
+            val gRow = gy * gridW
+            val y0 = max(0, gy - 1)
+            val y1 = (gy + 1).coerceAtMost(gridH - 1)
+            for (gx in 0 until gridW) {
+                val idx = gRow + gx
+                if (!isFg[idx]) continue
+                val x0 = max(0, gx - 1)
+                val x1 = (gx + 1).coerceAtMost(gridW - 1)
+                var neighbors = 0
+                for (ny in y0..y1) {
+                    val nRow = ny * gridW
+                    for (nx in x0..x1) {
+                        if (isFg[nRow + nx]) neighbors++
+                    }
+                }
+                coreFg[idx] = neighbors >= minNeighbors
+            }
+        }
+
+        // Core blobs are slightly shrunk compared to full discs, so relax minArea accordingly.
+        val minArea = 0.45f * expectedRadiusPx * expectedRadiusPx
         val maxArea = 9.5f * expectedRadiusPx * expectedRadiusPx
         val queue = IntArray(gridW * gridH)
         val rawBlobs = mutableListOf<RawBlob>()
@@ -65,7 +95,7 @@ class BallDetector {
         for (gy in 0 until gridH) {
             for (gx in 0 until gridW) {
                 val seed = gy * gridW + gx
-                if (!isFg[seed] || visited[seed]) continue
+                if (!coreFg[seed] || visited[seed]) continue
 
                 var head = 0
                 var tail = 0
@@ -78,13 +108,6 @@ class BallDetector {
                 var maxGy = gy
                 var sumX = 0f
                 var sumY = 0f
-                var whiteCount = 0
-                var darkCount = 0
-                var valSum = 0f
-                var chromCount = 0
-                var rSum = 0
-                var gSum = 0
-                var bSum = 0
                 var count = 0
 
                 while (head < tail) {
@@ -102,28 +125,16 @@ class BallDetector {
                     if (cy < minGy) minGy = cy
                     if (cy > maxGy) maxGy = cy
 
-                    val argb = frame.pixels[py * frame.width + px]
-                    ColorMath.toHsv(argb, hsv)
-                    valSum += hsv[2]
-                    if (ColorMath.isWhitePixel(hsv)) whiteCount++
-                    if (ColorMath.isDarkPixel(hsv)) darkCount++
-                    if (ColorMath.isChromaticPixel(hsv)) {
-                        chromCount++
-                        rSum += ColorMath.red(argb)
-                        gSum += ColorMath.green(argb)
-                        bSum += ColorMath.blue(argb)
-                    }
-
-                    if (cx > 0 && isFg[idx - 1] && !visited[idx - 1]) {
+                    if (cx > 0 && coreFg[idx - 1] && !visited[idx - 1]) {
                         visited[idx - 1] = true; queue[tail++] = idx - 1
                     }
-                    if (cx + 1 < gridW && isFg[idx + 1] && !visited[idx + 1]) {
+                    if (cx + 1 < gridW && coreFg[idx + 1] && !visited[idx + 1]) {
                         visited[idx + 1] = true; queue[tail++] = idx + 1
                     }
-                    if (cy > 0 && isFg[idx - gridW] && !visited[idx - gridW]) {
+                    if (cy > 0 && coreFg[idx - gridW] && !visited[idx - gridW]) {
                         visited[idx - gridW] = true; queue[tail++] = idx - gridW
                     }
-                    if (cy + 1 < gridH && isFg[idx + gridW] && !visited[idx + gridW]) {
+                    if (cy + 1 < gridH && coreFg[idx + gridW] && !visited[idx + gridW]) {
                         visited[idx + gridW] = true; queue[tail++] = idx + gridW
                     }
                 }
@@ -135,7 +146,7 @@ class BallDetector {
                 if (areaPx !in minArea..maxArea) continue
 
                 val aspect = boxW.toFloat() / boxH.toFloat()
-                if (aspect !in 0.52f..1.80f) continue
+                if (aspect !in 0.52f..1.85f) continue
 
                 val fillRatio = count.toFloat() / (boxW * boxH).toFloat()
                 if (fillRatio < 0.36f) continue
@@ -143,9 +154,15 @@ class BallDetector {
                 val centerX = sumX / count
                 val centerY = sumY / count
                 val tablePos = bounds.screenToTable(centerX, centerY)
-                val whiteRatio = whiteCount.toFloat() / count
-                val darkRatio = darkCount.toFloat() / count
-                val avgVal = valSum / count
+
+                // Sample color ratios directly from un-eroded pixels inside expected ball radius
+                val stats = sampleDiscColors(frame, centerX, centerY, expectedRadiusPx * 0.90f, hsv)
+                if (stats.total == 0) continue
+
+                val whiteRatio = stats.white.toFloat() / stats.total
+                val darkRatio = stats.dark.toFloat() / stats.total
+                val chromRatio = stats.chrom.toFloat() / stats.total
+                val avgVal = stats.valSum / stats.total
 
                 // Reject dark pocket cutouts near any of the 6 pocket centers
                 val nearPocket = PocketId.ALL.any {
@@ -153,8 +170,8 @@ class BallDetector {
                 }
                 if (nearPocket && darkRatio > 0.45f) continue
 
-                val domArgb = if (chromCount > 0) {
-                    ColorMath.packArgb(255, rSum / chromCount, gSum / chromCount, bSum / chromCount)
+                val domArgb = if (stats.chrom > 0) {
+                    ColorMath.packArgb(255, stats.rSum / stats.chrom, stats.gSum / stats.chrom, stats.bSum / stats.chrom)
                 } else {
                     val gray = (avgVal * 255f).toInt().coerceIn(0, 255)
                     ColorMath.packArgb(255, gray, gray, gray)
@@ -168,6 +185,7 @@ class BallDetector {
                         areaPx = areaPx,
                         whiteRatio = whiteRatio,
                         darkRatio = darkRatio,
+                        chromRatio = chromRatio,
                         avgVal = avgVal,
                         dominantColorArgb = domArgb,
                         dominantHue = hsv[0],
@@ -179,10 +197,13 @@ class BallDetector {
 
         if (rawBlobs.isEmpty()) return emptyList()
 
-        // Identify cue ball (id = 0): highest cueScore among whiteRatio >= 0.42
+        // Identify cue ball (id = 0): strongly prefer high white & low chroma so striped balls (e.g. 9-ball) don't steal id=0
         val cueIdx = rawBlobs.indices
-            .filter { rawBlobs[it].whiteRatio >= 0.42f }
-            .maxByOrNull { rawBlobs[it].whiteRatio - rawBlobs[it].darkRatio * 0.5f }
+            .filter { rawBlobs[it].whiteRatio >= 0.36f && rawBlobs[it].chromRatio <= 0.38f }
+            .maxByOrNull { rawBlobs[it].whiteRatio - rawBlobs[it].darkRatio * 0.6f - rawBlobs[it].chromRatio * 0.9f }
+            ?: rawBlobs.indices
+                .filter { rawBlobs[it].whiteRatio >= 0.42f }
+                .maxByOrNull { rawBlobs[it].whiteRatio - rawBlobs[it].darkRatio * 0.6f - rawBlobs[it].chromRatio * 0.9f }
 
         val result = mutableListOf<DetectedBall>()
         val usedIds = mutableSetOf<Int>()
@@ -206,7 +227,7 @@ class BallDetector {
             if (idx == cueIdx) return@forEachIndexed
             val pos = bounds.screenToTable(blob.centerX, blob.centerY)
             val isDarkEight = blob.darkRatio > 0.52f || (blob.avgVal < 0.28f && blob.dominantSat < 0.35f)
-            val isStripe = !isDarkEight && blob.whiteRatio in 0.19f..0.60f
+            val isStripe = !isDarkEight && blob.whiteRatio in 0.19f..0.68f
 
             val (id, group) = when (gameMode) {
                 GameMode.EIGHT_BALL -> {
@@ -246,6 +267,70 @@ class BallDetector {
         }
 
         return result.sortedBy { it.id }
+    }
+
+    private data class DiscStats(
+        val total: Int,
+        val white: Int,
+        val dark: Int,
+        val chrom: Int,
+        val valSum: Float,
+        val rSum: Int,
+        val gSum: Int,
+        val bSum: Int
+    )
+
+    private fun sampleDiscColors(
+        frame: PixelFrame,
+        cx: Float,
+        cy: Float,
+        radiusPx: Float,
+        hsv: FloatArray
+    ): DiscStats {
+        val rInt = max(1, radiusPx.toInt())
+        val rSq = radiusPx * radiusPx
+        val stride = max(1, rInt / 5)
+        val x0 = (cx.toInt() - rInt).coerceIn(0, frame.width - 1)
+        val x1 = (cx.toInt() + rInt).coerceIn(0, frame.width - 1)
+        val y0 = (cy.toInt() - rInt).coerceIn(0, frame.height - 1)
+        val y1 = (cy.toInt() + rInt).coerceIn(0, frame.height - 1)
+
+        var total = 0
+        var white = 0
+        var dark = 0
+        var chrom = 0
+        var valSum = 0f
+        var rSum = 0
+        var gSum = 0
+        var bSum = 0
+
+        var y = y0
+        while (y <= y1) {
+            val dy = y - cy
+            val rowOffset = y * frame.width
+            var x = x0
+            while (x <= x1) {
+                val dx = x - cx
+                if (dx * dx + dy * dy <= rSq) {
+                    val argb = frame.pixels[rowOffset + x]
+                    if (!ColorMath.isPoolFeltColor(argb, hsv)) {
+                        total++
+                        valSum += hsv[2]
+                        if (ColorMath.isWhitePixel(hsv)) white++
+                        if (ColorMath.isDarkPixel(hsv)) dark++
+                        if (ColorMath.isChromaticPixel(hsv)) {
+                            chrom++
+                            rSum += ColorMath.red(argb)
+                            gSum += ColorMath.green(argb)
+                            bSum += ColorMath.blue(argb)
+                        }
+                    }
+                }
+                x += stride
+            }
+            y += stride
+        }
+        return DiscStats(total, white, dark, chrom, valSum, rSum, gSum, bSum)
     }
 
     private fun guessNineBallId(blob: RawBlob, isStripe: Boolean): Int {

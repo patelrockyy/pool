@@ -83,11 +83,23 @@ class TableDetector {
 
         if (left < 0 || right <= left || top < 0 || bottom <= top) return null
         val spanW = (right - left).toFloat()
-        val spanH = (bottom - top).toFloat()
+        var spanH = (bottom - top).toFloat()
         if (spanW < w * 0.28f || spanH < h * 0.28f) return null
 
+        // If a top banner (e.g., foul message) dipped the upper rows, recover any real felt strip above it
+        if (spanH / spanW < 1.82f) {
+            val expectedTop = (bottom - spanW * 2.02f).toInt().coerceAtLeast(0)
+            val peekThresh = maxRow * 0.35f
+            for (ry in (top - 1) downTo expectedTop) {
+                if (rowCount[ry] >= peekThresh) {
+                    top = ry
+                }
+            }
+            spanH = (bottom - top).toFloat()
+        }
+
         val verticalAspect = spanH / spanW
-        val aspectScore = if (verticalAspect in 1.70f..2.28f) 1.0f else 0.65f
+        val aspectScore = if (verticalAspect in 1.65f..2.30f) 1.0f else 0.65f
         val confidence = ((feltFraction * 2.4f).coerceIn(0.25f, 0.98f)) * aspectScore
 
         val rawOuterBounds = TableScreenBounds(

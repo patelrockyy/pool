@@ -5,6 +5,7 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.MotionEvent
@@ -31,13 +32,15 @@ interface FloatingPanelCallbacks {
     fun onSpinSelected(spin: SpinPreset)
     fun onToggleGuidelines()
     fun onToggleAutoDetect()
+    fun onToggleGameMode()
     fun onResizeDelta(deltaDp: Int)
     fun onOpacityChanged(opacity: Float)
 }
 
 /**
- * Compact draggable, resizable floating control panel displayed directly over Plato Pool.
- * Enforces manual target ball selection and manual pocket selection with clear impossible alerts.
+ * Ultra-compact draggable top floating control strip designed to fit entirely in the
+ * upper non-table header area of Plato Pool (~100dp tall collapsed, zero table obstruction).
+ * Optional utilities (Lines, Auto, 8B/9B, Size, Opacity) live inside the collapsible ⚙ drawer.
  */
 @SuppressLint("ViewConstructor")
 class FloatingPanelView(
@@ -45,22 +48,28 @@ class FloatingPanelView(
     private val callbacks: FloatingPanelCallbacks
 ) : LinearLayout(context) {
 
-    private val headerTitle: TextView
-    private val statusBanner: TextView
+    private val statusLabel: TextView
+    private val tryAltChip: TextView
     private val ballRow: LinearLayout
     private val pocketButtons = mutableMapOf<PocketId, TextView>()
     private val shotButtons = mutableMapOf<ShotType, TextView>()
     private val spinButtons = mutableMapOf<SpinPreset, TextView>()
+    private val optionsDrawer: LinearLayout
+    private val btnOptions: TextView
     private val btnShowHide: TextView
     private val btnAuto: TextView
+    private val btnMode: TextView
     private val opacityBar: SeekBar
 
+    private var optionsExpanded = false
+    private var suggestedPocket: PocketId? = null
     private var dragStartX = 0f
     private var dragStartY = 0f
 
-    private val cBg = Color.argb(232, 8, 20, 18)
-    private val cBorder = Color.argb(210, 38, 196, 142)
-    private val cSurface = Color.argb(255, 19, 41, 36)
+    // Dark slate palette so panel chrome does NOT resemble green pool felt during auto-polls
+    private val cBg = Color.argb(236, 15, 18, 28)
+    private val cBorder = Color.argb(190, 56, 189, 248)
+    private val cSurface = Color.argb(255, 30, 36, 52)
     private val cAccent = Color.argb(255, 56, 189, 248)
     private val cEmerald = Color.argb(255, 34, 197, 94)
     private val cGold = Color.argb(255, 250, 204, 21)
@@ -69,28 +78,68 @@ class FloatingPanelView(
 
     init {
         orientation = VERTICAL
-        setPadding(dp(10), dp(8), dp(10), dp(10))
-        background = roundedBg(cBg, dp(14).toFloat(), cBorder, dp(1))
+        setPadding(dp(6), dp(4), dp(6), dp(4))
+        background = roundedBg(cBg, dp(10).toFloat(), cBorder, dp(1))
 
-        // 1. Draggable header bar
+        // Row 1 (24dp): Draggable header bar — grip + concise status + optional TRY chip + Scan + ⚙ + – + ✕
         val header = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(2), dp(2), dp(2), dp(6))
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(24)).apply {
+                bottomMargin = dp(2)
+            }
         }
-        headerTitle = TextView(context).apply {
-            text = "8B • 0 balls"
-            setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        val grip = TextView(context).apply {
+            text = "⋮⋮"
+            setTextColor(Color.argb(170, 148, 163, 184))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.DEFAULT_BOLD
+            includeFontPadding = false
+            setPadding(dp(2), 0, dp(4), 0)
+        }
+        header.addView(grip)
+
+        statusLabel = TextView(context).apply {
+            text = "Tap Scan / AIM"
+            setTextColor(Color.argb(235, 226, 232, 240))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+            typeface = Typeface.DEFAULT_BOLD
+            includeFontPadding = false
+            maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         }
-        header.addView(headerTitle)
-        header.addView(makeActionChip("Scan", cEmerald) { callbacks.onScanClicked() })
-        header.addView(makeSpacer(4))
-        header.addView(makeActionChip("–", cSurface) { callbacks.onMinimizeClicked() })
-        header.addView(makeSpacer(4))
-        header.addView(makeActionChip("✕", cCoral) { callbacks.onStopClicked() })
+        header.addView(statusLabel)
+
+        tryAltChip = makeMiniAction("TRY", cAmber, Color.BLACK) {
+            suggestedPocket?.let { callbacks.onPocketSelected(it) }
+        }.apply {
+            visibility = View.GONE
+        }
+        header.addView(tryAltChip)
+        header.addView(makeSpacer(3))
+
+        header.addView(makeMiniAction("Scan", cAccent, Color.BLACK) { callbacks.onScanClicked() })
+        header.addView(makeSpacer(3))
+
+        btnOptions = makeMiniAction("⚙", cSurface, Color.WHITE) {
+            optionsExpanded = !optionsExpanded
+            optionsDrawer.visibility = if (optionsExpanded) View.VISIBLE else View.GONE
+            btnOptions.background = roundedBg(
+                if (optionsExpanded) cAccent else cSurface,
+                dp(6).toFloat(),
+                Color.TRANSPARENT,
+                0
+            )
+            btnOptions.setTextColor(if (optionsExpanded) Color.BLACK else Color.WHITE)
+        }
+        header.addView(btnOptions)
+        header.addView(makeSpacer(3))
+
+        header.addView(makeMiniAction("–", cSurface, Color.WHITE) { callbacks.onMinimizeClicked() })
+        header.addView(makeSpacer(3))
+        header.addView(makeMiniAction("✕", cCoral, Color.BLACK) { callbacks.onStopClicked() })
+
         header.setOnTouchListener { _, ev ->
             when (ev.action) {
                 MotionEvent.ACTION_DOWN -> {
@@ -113,125 +162,112 @@ class FloatingPanelView(
         }
         addView(header)
 
-        // 2. Status banner
-        statusBanner = TextView(context).apply {
-            text = "Tap a target ball & pocket"
-            setTextColor(Color.argb(230, 226, 232, 240))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-            gravity = Gravity.CENTER
-            setPadding(dp(6), dp(5), dp(6), dp(5))
-            background = roundedBg(cSurface, dp(8).toFloat(), Color.TRANSPARENT, 0)
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(6)
-            }
-        }
-        addView(statusBanner)
-
-        // 3. Target ball row (horizontal scroll)
-        addView(makeSectionLabel("TARGET BALL (MANUAL)"))
-        val scroll = HorizontalScrollView(context).apply {
+        // Row 2 (23dp): Full-width horizontal scrollable manual target ball chips
+        val ballScroll = HorizontalScrollView(context).apply {
             isHorizontalScrollBarEnabled = false
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(6)
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(23)).apply {
+                bottomMargin = dp(2)
             }
         }
         ballRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            layoutParams = android.widget.FrameLayout.LayoutParams(
+                android.widget.FrameLayout.LayoutParams.WRAP_CONTENT,
+                android.widget.FrameLayout.LayoutParams.MATCH_PARENT
+            )
         }
-        scroll.addView(ballRow)
-        addView(scroll)
+        ballScroll.addView(ballRow)
+        addView(ballScroll)
 
-        // 4. Pocket 2×3 grid
-        addView(makeSectionLabel("POCKET"))
-        val pGrid = LinearLayout(context).apply {
-            orientation = VERTICAL
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(6)
+        // Row 3 (22dp): 6 Pocket buttons in a single slim strip
+        val pRow = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(22)).apply {
+                bottomMargin = dp(2)
             }
         }
-        val row1 = LinearLayout(context).apply { orientation = HORIZONTAL }
-        val row2 = LinearLayout(context).apply {
+        val orderedPockets = listOf(
+            PocketId.TOP_LEFT,
+            PocketId.MIDDLE_LEFT,
+            PocketId.BOTTOM_LEFT,
+            PocketId.TOP_RIGHT,
+            PocketId.MIDDLE_RIGHT,
+            PocketId.BOTTOM_RIGHT
+        )
+        orderedPockets.forEachIndexed { i, p ->
+            if (i > 0) pRow.addView(makeSpacer(2))
+            val btn = makeGridButton(p.shortCode, weight = 1f) { callbacks.onPocketSelected(p) }
+            pocketButtons[p] = btn
+            pRow.addView(btn)
+        }
+        addView(pRow)
+
+        // Row 4 (22dp): Shot types (Normal/Kick/Bank/Epic) + 5 discrete spins (N/L/R/T/B)
+        val ssRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(22))
+        }
+        ShotType.entries.forEachIndexed { i, st ->
+            if (i > 0) ssRow.addView(makeSpacer(2))
+            val btn = makeGridButton(st.shortLabel, weight = 1.45f) { callbacks.onShotTypeSelected(st) }
+            shotButtons[st] = btn
+            ssRow.addView(btn)
+        }
+        ssRow.addView(View(context).apply {
+            setBackgroundColor(Color.argb(90, 148, 163, 184))
+            layoutParams = LayoutParams(dp(1), dp(14)).apply {
+                leftMargin = dp(4)
+                rightMargin = dp(4)
+            }
+        })
+        SpinPreset.entries.forEachIndexed { i, sp ->
+            if (i > 0) ssRow.addView(makeSpacer(2))
+            val btn = makeGridButton(sp.shortCode, weight = 0.85f) { callbacks.onSpinSelected(sp) }
+            spinButtons[sp] = btn
+            ssRow.addView(btn)
+        }
+        addView(ssRow)
+
+        // Collapsible Row 5 (hidden by default so panel stays ~99dp tall!)
+        optionsDrawer = LinearLayout(context).apply {
+            orientation = VERTICAL
+            visibility = View.GONE
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
                 topMargin = dp(4)
             }
         }
-        listOf(PocketId.TOP_LEFT, PocketId.MIDDLE_LEFT, PocketId.BOTTOM_LEFT).forEachIndexed { i, p ->
-            if (i > 0) row1.addView(makeSpacer(4))
-            val btn = makeGridButton(p.shortCode) { callbacks.onPocketSelected(p) }
-            pocketButtons[p] = btn
-            row1.addView(btn)
-        }
-        listOf(PocketId.TOP_RIGHT, PocketId.MIDDLE_RIGHT, PocketId.BOTTOM_RIGHT).forEachIndexed { i, p ->
-            if (i > 0) row2.addView(makeSpacer(4))
-            val btn = makeGridButton(p.shortCode) { callbacks.onPocketSelected(p) }
-            pocketButtons[p] = btn
-            row2.addView(btn)
-        }
-        pGrid.addView(row1)
-        pGrid.addView(row2)
-        addView(pGrid)
-
-        // 5. Shot Type row (4 buttons: Normal, Kick, Bank, Epic)
-        addView(makeSectionLabel("SHOT TYPE"))
-        val sRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(6)
-            }
-        }
-        ShotType.entries.forEachIndexed { i, st ->
-            if (i > 0) sRow.addView(makeSpacer(3))
-            val btn = makeGridButton(st.shortLabel) { callbacks.onShotTypeSelected(st) }
-            shotButtons[st] = btn
-            sRow.addView(btn)
-        }
-        addView(sRow)
-
-        // 6. Spin row (5 discrete presets)
-        addView(makeSectionLabel("SPIN PRESET"))
-        val spRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(6)
-            }
-        }
-        SpinPreset.entries.forEachIndexed { i, sp ->
-            if (i > 0) spRow.addView(makeSpacer(3))
-            val btn = makeGridButton(sp.shortCode) { callbacks.onSpinSelected(sp) }
-            spinButtons[sp] = btn
-            spRow.addView(btn)
-        }
-        addView(spRow)
-
-        // 7. Utility row: Show/Hide, Auto, S-, S+
         val utilRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-                bottomMargin = dp(4)
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(24)).apply {
+                bottomMargin = dp(3)
             }
         }
-        btnShowHide = makeGridButton("Lines: ON") { callbacks.onToggleGuidelines() }
-        btnAuto = makeGridButton("Auto: ON") { callbacks.onToggleAutoDetect() }
+        btnShowHide = makeGridButton("Lines: ON", weight = 1.2f) { callbacks.onToggleGuidelines() }
+        btnAuto = makeGridButton("Auto: ON", weight = 1.1f) { callbacks.onToggleAutoDetect() }
+        btnMode = makeGridButton("8B", weight = 0.7f) { callbacks.onToggleGameMode() }
         utilRow.addView(btnShowHide)
-        utilRow.addView(makeSpacer(4))
-        utilRow.addView(btnAuto)
-        utilRow.addView(makeSpacer(4))
-        utilRow.addView(makeActionChip("S-", cSurface) { callbacks.onResizeDelta(-22) })
         utilRow.addView(makeSpacer(3))
-        utilRow.addView(makeActionChip("S+", cSurface) { callbacks.onResizeDelta(+22) })
-        addView(utilRow)
+        utilRow.addView(btnAuto)
+        utilRow.addView(makeSpacer(3))
+        utilRow.addView(btnMode)
+        utilRow.addView(makeSpacer(3))
+        utilRow.addView(makeMiniAction("W–", cSurface, Color.WHITE) { callbacks.onResizeDelta(-20) })
+        utilRow.addView(makeSpacer(2))
+        utilRow.addView(makeMiniAction("W+", cSurface, Color.WHITE) { callbacks.onResizeDelta(+20) })
+        optionsDrawer.addView(utilRow)
 
-        // 8. Opacity SeekBar
         val opRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(22))
         }
         opRow.addView(TextView(context).apply {
             text = "Opacity"
-            setTextColor(Color.argb(180, 203, 213, 225))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+            setTextColor(Color.argb(185, 203, 213, 225))
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+            includeFontPadding = false
         })
         opacityBar = SeekBar(context).apply {
             max = 65 // maps 0..65 -> 0.35..1.00
@@ -246,11 +282,13 @@ class FloatingPanelView(
             })
         }
         opRow.addView(opacityBar)
-        addView(opRow)
+        optionsDrawer.addView(opRow)
+        addView(optionsDrawer)
     }
 
     fun render(
         settings: HelperSettings,
+        tableDetected: Boolean,
         balls: List<DetectedBall>,
         selectedTargetBallId: Int?,
         requestedPocket: PocketId,
@@ -258,50 +296,64 @@ class FloatingPanelView(
         motionInProgress: Boolean
     ) {
         val objectBalls = balls.filter { it.id != 0 }
-        headerTitle.text = buildString {
-            append("${settings.gameMode.shortCode} • ${objectBalls.size} balls")
-            if (motionInProgress) append(" • LIVE")
+        val hasCue = balls.any { it.id == 0 }
+        val mode = settings.gameMode.shortCode
+
+        suggestedPocket = (solution as? ShotSolution.Impossible)?.suggestedPocket
+        if (suggestedPocket != null && solution is ShotSolution.Impossible) {
+            tryAltChip.text = "→${suggestedPocket!!.shortCode}"
+            tryAltChip.visibility = View.VISIBLE
+        } else {
+            tryAltChip.visibility = View.GONE
         }
 
         when {
             motionInProgress -> {
-                statusBanner.text = "Ball moving — guidelines frozen"
-                statusBanner.setTextColor(cAmber)
+                statusLabel.text = "$mode • Moving (frozen)"
+                statusLabel.setTextColor(cAmber)
             }
-            balls.isEmpty() -> {
-                statusBanner.text = "No table detected — tap Scan"
-                statusBanner.setTextColor(Color.argb(220, 203, 213, 225))
+            !tableDetected -> {
+                statusLabel.text = "$mode • No table — tap AIM"
+                statusLabel.setTextColor(cCoral)
+            }
+            !hasCue && objectBalls.isEmpty() -> {
+                statusLabel.text = "$mode • Table OK • 0 balls"
+                statusLabel.setTextColor(cAmber)
+            }
+            !hasCue -> {
+                statusLabel.text = "$mode • No cue (${objectBalls.size}b) — AIM"
+                statusLabel.setTextColor(cAmber)
             }
             selectedTargetBallId == null -> {
-                statusBanner.text = "Select a target ball above"
-                statusBanner.setTextColor(cGold)
+                statusLabel.text = "$mode • Tap #ball (${objectBalls.size})"
+                statusLabel.setTextColor(cGold)
             }
             solution is ShotSolution.Valid -> {
                 val railText = if (solution.cushionContacts.isNotEmpty()) {
                     " [${solution.cushionContacts.joinToString("→") { it.edge.shortCode }}]"
                 } else ""
-                statusBanner.text = "#${solution.targetBall.id} → ${solution.requestedPocket.shortCode}$railText • ${"%.0f".format(solution.cutAngleDeg)}° (${"%.1f".format(solution.solveTimeMs)}ms)"
-                statusBanner.setTextColor(cEmerald)
+                statusLabel.text = "#${solution.targetBall.id}→${solution.requestedPocket.shortCode}$railText ${"%.0f".format(solution.cutAngleDeg)}°"
+                statusLabel.setTextColor(cEmerald)
             }
             solution is ShotSolution.Impossible -> {
-                val altText = solution.suggestedPocket?.let { " • Try ${it.shortCode}" } ?: ""
-                statusBanner.text = "IMPOSSIBLE: ${solution.requestedPocket.shortCode}$altText"
-                statusBanner.setTextColor(cCoral)
+                statusLabel.text = "NO ${solution.requestedPocket.shortCode}"
+                statusLabel.setTextColor(cCoral)
             }
             else -> {
-                statusBanner.text = "Ready"
-                statusBanner.setTextColor(Color.WHITE)
+                statusLabel.text = "$mode • Ready (${objectBalls.size}b)"
+                statusLabel.setTextColor(Color.WHITE)
             }
         }
 
-        // Rebuild target ball chips cleanly
+        // Rebuild compact ball selector chips
         ballRow.removeAllViews()
         if (objectBalls.isEmpty()) {
             ballRow.addView(TextView(context).apply {
-                text = "Waiting for scan…"
-                setTextColor(Color.argb(140, 203, 213, 225))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
-                setPadding(dp(4), dp(6), dp(4), dp(6))
+                text = if (!tableDetected) "Park panel above table & tap AIM" else "No object balls found — tap AIM"
+                setTextColor(Color.argb(160, 203, 213, 225))
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
+                includeFontPadding = false
+                setPadding(dp(2), 0, dp(2), 0)
             })
         } else {
             objectBalls.forEachIndexed { idx, ball ->
@@ -310,14 +362,16 @@ class FloatingPanelView(
                 val chip = TextView(context).apply {
                     text = "#${ball.id}"
                     setTextColor(if (selected) Color.BLACK else Color.WHITE)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
                     typeface = Typeface.DEFAULT_BOLD
+                    includeFontPadding = false
                     gravity = Gravity.CENTER
-                    setPadding(dp(10), dp(7), dp(10), dp(7))
+                    setPadding(dp(8), 0, dp(8), 0)
+                    layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, dp(20))
                     background = roundedBg(
                         if (selected) cGold else ball.colorArgb,
                         dp(999).toFloat(),
-                        if (selected) Color.WHITE else Color.argb(140, 255, 255, 255),
+                        if (selected) Color.WHITE else Color.argb(150, 255, 255, 255),
                         if (selected) dp(2) else dp(1)
                     )
                     setOnClickListener { callbacks.onTargetBallSelected(ball.id) }
@@ -326,41 +380,41 @@ class FloatingPanelView(
             }
         }
 
-        // Update Pocket buttons
+        // Update Pocket pills
         pocketButtons.forEach { (p, tv) ->
             val sel = p == requestedPocket
             val isAlt = solution is ShotSolution.Impossible && solution.suggestedPocket == p
             tv.background = roundedBg(
                 when {
                     sel -> cEmerald
-                    isAlt -> Color.argb(110, 251, 146, 60)
+                    isAlt -> Color.argb(115, 251, 146, 60)
                     else -> cSurface
                 },
-                dp(8).toFloat(),
+                dp(6).toFloat(),
                 if (isAlt) cAmber else Color.TRANSPARENT,
                 if (isAlt) dp(1) else 0
             )
             tv.setTextColor(if (sel) Color.BLACK else Color.WHITE)
         }
 
-        // Update Shot Type buttons
+        // Update Shot Type pills
         shotButtons.forEach { (st, tv) ->
             val sel = st == settings.selectedShotType
             tv.background = roundedBg(
                 if (sel) cAccent else cSurface,
-                dp(8).toFloat(),
+                dp(6).toFloat(),
                 Color.TRANSPARENT,
                 0
             )
             tv.setTextColor(if (sel) Color.BLACK else Color.WHITE)
         }
 
-        // Update Spin buttons
+        // Update Spin pills
         spinButtons.forEach { (sp, tv) ->
             val sel = sp == settings.selectedSpin
             tv.background = roundedBg(
                 if (sel) cGold else cSurface,
-                dp(8).toFloat(),
+                dp(6).toFloat(),
                 Color.TRANSPARENT,
                 0
             )
@@ -368,12 +422,14 @@ class FloatingPanelView(
         }
 
         btnShowHide.text = if (settings.showGuidelines) "Lines: ON" else "Lines: OFF"
-        btnShowHide.background = roundedBg(if (settings.showGuidelines) cEmerald else cSurface, dp(8).toFloat(), Color.TRANSPARENT, 0)
+        btnShowHide.background = roundedBg(if (settings.showGuidelines) cEmerald else cSurface, dp(6).toFloat(), Color.TRANSPARENT, 0)
         btnShowHide.setTextColor(if (settings.showGuidelines) Color.BLACK else Color.WHITE)
 
         btnAuto.text = if (settings.autoDetectTable) "Auto: ON" else "Auto: OFF"
-        btnAuto.background = roundedBg(if (settings.autoDetectTable) cAccent else cSurface, dp(8).toFloat(), Color.TRANSPARENT, 0)
+        btnAuto.background = roundedBg(if (settings.autoDetectTable) cAccent else cSurface, dp(6).toFloat(), Color.TRANSPARENT, 0)
         btnAuto.setTextColor(if (settings.autoDetectTable) Color.BLACK else Color.WHITE)
+
+        btnMode.text = settings.gameMode.shortCode
 
         val expectedProg = ((settings.overlayOpacity - 0.35f) * 100f).toInt().coerceIn(0, 65)
         if (opacityBar.progress != expectedProg) {
@@ -381,34 +437,30 @@ class FloatingPanelView(
         }
     }
 
-    private fun makeSectionLabel(title: String): TextView = TextView(context).apply {
-        text = title
-        setTextColor(Color.argb(170, 148, 163, 184))
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 9f)
-        typeface = Typeface.DEFAULT_BOLD
-        setPadding(dp(2), 0, 0, dp(3))
-    }
-
-    private fun makeGridButton(label: String, onClick: () -> Unit): TextView = TextView(context).apply {
+    private fun makeGridButton(label: String, weight: Float, onClick: () -> Unit): TextView = TextView(context).apply {
         text = label
         setTextColor(Color.WHITE)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
         typeface = Typeface.DEFAULT_BOLD
+        includeFontPadding = false
+        maxLines = 1
         gravity = Gravity.CENTER
-        setPadding(dp(4), dp(8), dp(4), dp(8))
-        background = roundedBg(cSurface, dp(8).toFloat(), Color.TRANSPARENT, 0)
-        layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
+        setPadding(dp(2), 0, dp(2), 0)
+        background = roundedBg(cSurface, dp(6).toFloat(), Color.TRANSPARENT, 0)
+        layoutParams = LayoutParams(0, LayoutParams.MATCH_PARENT, weight)
         setOnClickListener { onClick() }
     }
 
-    private fun makeActionChip(label: String, bgColor: Int, onClick: () -> Unit): TextView = TextView(context).apply {
+    private fun makeMiniAction(label: String, bgColor: Int, fgColor: Int, onClick: () -> Unit): TextView = TextView(context).apply {
         text = label
-        setTextColor(if (bgColor == cEmerald || bgColor == cCoral) Color.BLACK else Color.WHITE)
-        setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
+        setTextColor(fgColor)
+        setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
         typeface = Typeface.DEFAULT_BOLD
+        includeFontPadding = false
         gravity = Gravity.CENTER
-        setPadding(dp(9), dp(6), dp(9), dp(6))
-        background = roundedBg(bgColor, dp(8).toFloat(), Color.TRANSPARENT, 0)
+        setPadding(dp(6), 0, dp(6), 0)
+        layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, dp(20))
+        background = roundedBg(bgColor, dp(6).toFloat(), Color.TRANSPARENT, 0)
         setOnClickListener { onClick() }
     }
 

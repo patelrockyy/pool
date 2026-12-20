@@ -29,6 +29,7 @@ import com.example.overlay.FloatingPanelView
 import com.example.overlay.GuidelineOverlayView
 import com.example.physics.CushionTuning
 import com.example.physics.DetectedBall
+import com.example.physics.GameMode
 import com.example.physics.PlatoCushionModel
 import com.example.physics.PocketId
 import com.example.physics.ShotSolution
@@ -61,8 +62,9 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
         const val ACTION_TOGGLE_PANEL = "com.example.action.TOGGLE_PANEL"
         private const val CHANNEL_ID = "plato_pool_helper_live"
         private const val NOTIFICATION_ID = 2042
-        private const val POLL_INTERVAL_MS = 750L
-        private const val INITIAL_DELAY_MS = 300L
+        private const val POLL_INTERVAL_MS = 800L
+        private const val INITIAL_DELAY_MS = 320L
+        private const val CLEAN_CAPTURE_DELAY_MS = 100L
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -82,6 +84,8 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
     private var panelView: FloatingPanelView? = null
     private var panelParams: WindowManager.LayoutParams? = null
     private var isPanelVisible = true
+    private var isScanning = false
+    private var puckFlashJob: Job? = null
 
     private var currentSettings = HelperSettings()
     private var currentTableBounds: TableScreenBounds? = null
@@ -121,7 +125,7 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
                 return START_NOT_STICKY
             }
             ACTION_SCAN -> {
-                scope.launch { performScan(forceRescan = true) }
+                scope.launch { performScan(forceRescan = true, fromAimButton = true) }
                 return START_NOT_STICKY
             }
             ACTION_TOGGLE_PANEL -> {
@@ -222,9 +226,16 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
+    private fun effectivePanelWidthPx(widthDp: Int): Int {
+        val screenW = resources.displayMetrics.widthPixels
+        val maxAllowed = (screenW - dp(8)).coerceAtLeast(dp(220))
+        return dp(widthDp.coerceIn(240, 380)).coerceAtMost(maxAllowed)
+    }
+
     private fun setupOverlayWindows() {
         removeOverlayWindows()
         val type = overlayWindowType()
+        val screenW = resources.displayMetrics.widthPixels
 
         // 1. Fullscreen passthrough Guideline Canvas
         val guideView = GuidelineOverlayView(this)
@@ -246,20 +257,38 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
         windowManager.addView(guideView, guideParams)
         guidelineView = guideView
 
-        // 2. Draggable AIM Puck (52dp x 52dp) — Tap = scan, Long-press = toggle panel
-        val puckSize = dp(52)
+        // 2. Compact draggable Floating Control Panel docked in the upper non-table header area
+        val panel = FloatingPanelView(this, this)
+        val pnWidth = effectivePanelWidthPx(currentSettings.floatingPanelWidthDp)
+        val pnParams = WindowManager.LayoutParams(
+            pnWidth,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            type,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = ((screenW - pnWidth) / 2).coerceAtLeast(dp(4))
+            // Without FLAG_LAYOUT_IN_SCREEN, y=0 starts right below the status bar
+            // keeping the ~99dp strip completely above the Plato Pool table!
+            y = dp(2)
+        }
+        windowManager.addView(panel, pnParams)
+        panelView = panel
+        panelParams = pnParams
+        isPanelVisible = true
+
+        // 3. Compact draggable AIM Puck (46dp x 46dp) parked cleanly outside the left rail
+        val puckSize = dp(46)
         val puck = TextView(this).apply {
             text = "AIM"
             setTextColor(Color.WHITE)
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
             typeface = Typeface.DEFAULT_BOLD
+            includeFontPadding = false
             gravity = Gravity.CENTER
-            contentDescription = "AIM quick scan puck"
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.argb(235, 11, 27, 24))
-                setStroke(dp(2), Color.argb(255, 56, 189, 248))
-            }
+            contentDescription = "AIM quick scan button"
+            background = puckBg(Color.argb(255, 56, 189, 248))
         }
         val pParams = WindowManager.LayoutParams(
             puckSize, puckSize, type,
@@ -267,32 +296,43 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(12)
-            y = dp(140)
+            x = dp(6)
+            y = dp(136)
         }
         attachPuckTouch(puck, pParams)
         windowManager.addView(puck, pParams)
         puckView = puck
         puckParams = pParams
 
-        // 3. Draggable Floating Control Panel
-        val panel = FloatingPanelView(this, this)
-        val pnParams = WindowManager.LayoutParams(
-            dp(currentSettings.floatingPanelWidthDp),
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            type,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
-            x = dp(16)
-            y = dp(210)
-        }
-        windowManager.addView(panel, pnParams)
-        panelView = panel
-        panelParams = pnParams
-        isPanelVisible = true
         recomputeAndRender()
+    }
+
+    private fun puckBg(strokeColor: Int) = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(Color.argb(235, 15, 18, 28))
+        setStroke(dp(2), strokeColor)
+    }
+
+    private fun flashPuck(label: String, strokeColor: Int, resetAfterMs: Long = 900L) {
+        puckFlashJob?.cancel()
+        puckView?.apply {
+            text = label
+            background = puckBg(strokeColor)
+        }
+        if (resetAfterMs > 0L) {
+            puckFlashJob = scope.launch {
+                delay(resetAfterMs)
+                puckView?.apply {
+                    text = "AIM"
+                    val baseColor = if (currentTableBounds != null) {
+                        Color.argb(255, 34, 197, 94)
+                    } else {
+                        Color.argb(255, 56, 189, 248)
+                    }
+                    background = puckBg(baseColor)
+                }
+            }
+        }
     }
 
     private fun attachPuckTouch(view: View, params: WindowManager.LayoutParams) {
@@ -326,16 +366,16 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
                     if (abs(dx) > 10 || abs(dy) > 10) {
                         moved = true
                         longPressJob?.cancel()
-                        params.x = startX + dx
-                        params.y = startY + dy
-                        windowManager.updateViewLayout(view, params)
+                        params.x = (startX + dx).coerceIn(0, (resources.displayMetrics.widthPixels - params.width).coerceAtLeast(0))
+                        params.y = (startY + dy).coerceIn(0, (resources.displayMetrics.heightPixels - params.height).coerceAtLeast(0))
+                        runCatching { windowManager.updateViewLayout(view, params) }
                     }
                     true
                 }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                     longPressJob?.cancel()
                     if (!moved && ev.action == MotionEvent.ACTION_UP) {
-                        scope.launch { performScan(forceRescan = true) }
+                        scope.launch { performScan(forceRescan = true, fromAimButton = true) }
                     }
                     true
                 }
@@ -348,35 +388,106 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
         captureJob?.cancel()
         captureJob = scope.launch {
             delay(INITIAL_DELAY_MS)
+            // Initial scan hides overlays so MediaProjection sees the pure unobstructed table
+            performScan(forceRescan = true, fromAimButton = false)
             while (isActive) {
-                if (currentSettings.autoDetectTable) {
-                    performScan(forceRescan = false)
-                }
                 delay(POLL_INTERVAL_MS)
+                if (currentSettings.autoDetectTable && !isScanning) {
+                    performScan(forceRescan = currentTableBounds == null, fromAimButton = false)
+                }
             }
         }
     }
 
-    private suspend fun performScan(forceRescan: Boolean) {
+    private suspend fun performScan(forceRescan: Boolean, fromAimButton: Boolean) {
+        if (isScanning) return
+        isScanning = true
+
+        val shouldHideOverlays = forceRescan || currentTableBounds == null
+        val prevPanelVis = panelView?.visibility ?: View.GONE
+        val prevGuideVis = guidelineView?.visibility ?: View.VISIBLE
+        val prevPuckVis = puckView?.visibility ?: View.VISIBLE
+
+        if (fromAimButton) {
+            flashPuck("...", Color.argb(255, 251, 146, 60), resetAfterMs = 0L)
+            if (!currentSettings.showGuidelines) {
+                currentSettings = currentSettings.copy(showGuidelines = true)
+                settingsRepo.update { it.copy(showGuidelines = true) }
+            }
+        }
+
         val prevSelectedBall = detectedBalls.firstOrNull { it.id == selectedTargetBallId }
-        val result = withContext(Dispatchers.Default) {
-            val frame = captureManager.captureLatestFrame() ?: return@withContext null
-            val rawBounds = tableDetector.detectTable(frame, forceRescan) ?: return@withContext null
-            val balls = ballDetector.detectBalls(frame, rawBounds, currentSettings.gameMode)
-            val scaledBounds = rawBounds.scaleToScreen(captureManager.realWidthPx, captureManager.realHeightPx)
-            Triple(scaledBounds, balls, motionTracker.evaluate(balls))
-        } ?: return
+        val result: Triple<TableScreenBounds?, List<DetectedBall>, MotionPhase> = try {
+            if (shouldHideOverlays) {
+                panelView?.visibility = View.INVISIBLE
+                guidelineView?.visibility = View.INVISIBLE
+                puckView?.visibility = View.INVISIBLE
+                delay(CLEAN_CAPTURE_DELAY_MS)
+            }
+            withContext(Dispatchers.Default) {
+                val frame = captureManager.captureLatestFrame()
+                    ?: return@withContext Triple(null, emptyList(), MotionPhase.STATIONARY)
+                val rawBounds = tableDetector.detectTable(frame, forceRescan)
+                    ?: return@withContext Triple(null, emptyList(), MotionPhase.STATIONARY)
+                val balls = ballDetector.detectBalls(frame, rawBounds, currentSettings.gameMode)
+                val scaledBounds = rawBounds.scaleToScreen(captureManager.realWidthPx, captureManager.realHeightPx)
+                Triple(scaledBounds, balls, motionTracker.evaluate(balls))
+            }
+        } finally {
+            if (shouldHideOverlays) {
+                panelView?.visibility = if (isPanelVisible) prevPanelVis.takeIf { it == View.VISIBLE } ?: View.VISIBLE else View.GONE
+                guidelineView?.visibility = prevGuideVis
+                puckView?.visibility = prevPuckVis
+            }
+            isScanning = false
+        }
 
         val (scaledBounds, balls, phase) = result
+        if (scaledBounds == null) {
+            if (fromAimButton) {
+                currentTableBounds = null
+                detectedBalls = emptyList()
+                selectedTargetBallId = null
+                currentSolution = null
+                flashPuck("NO", Color.argb(255, 251, 113, 133))
+                recomputeAndRender()
+            }
+            ProjectionTokenHolder.updateStatus(
+                LiveServiceStatus(
+                    isRunning = true,
+                    tableDetected = false,
+                    detectedBallCount = 0,
+                    motionInProgress = false,
+                    statusMessage = "No table detected — open Plato Pool & tap AIM"
+                )
+            )
+            return
+        }
+
         currentTableBounds = scaledBounds
         motionInProgress = (phase == MotionPhase.IN_PROGRESS)
 
-        // Freeze guideline updates during an active shot!
+        // Freeze guideline updates during an active shot (unless user tapped AIM explicitly)
         if (phase == MotionPhase.STATIONARY || forceRescan) {
             detectedBalls = balls
-            // NEVER auto-select a target ball; only rematch if user already picked one
+            val objectBalls = balls.filter { it.id != 0 }
             if (prevSelectedBall != null) {
                 selectedTargetBallId = motionTracker.rematchSelectedTarget(prevSelectedBall, balls)
+            }
+            // When user taps AIM explicitly (or on clean scan) and there is exactly ONE object ball
+            // (e.g. final 8-ball or 9-ball), select it automatically so aiming works immediately!
+            if (selectedTargetBallId == null && fromAimButton && objectBalls.size == 1) {
+                selectedTargetBallId = objectBalls.first().id
+            }
+        }
+
+        val hasCue = detectedBalls.any { it.id == 0 }
+        val objCount = detectedBalls.count { it.id != 0 }
+        if (fromAimButton) {
+            if (hasCue && objCount > 0) {
+                flashPuck("OK", Color.argb(255, 34, 197, 94))
+            } else {
+                flashPuck("?", Color.argb(255, 251, 146, 60))
             }
         }
 
@@ -385,9 +496,13 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
             LiveServiceStatus(
                 isRunning = true,
                 tableDetected = true,
-                detectedBallCount = detectedBalls.count { it.id != 0 },
+                detectedBallCount = objCount,
                 motionInProgress = motionInProgress,
-                statusMessage = if (motionInProgress) "Shot in progress" else "Table locked (${detectedBalls.count { it.id != 0 }} balls)"
+                statusMessage = when {
+                    motionInProgress -> "Shot in progress"
+                    !hasCue -> "Table locked ($objCount balls, cue missing)"
+                    else -> "Table locked ($objCount balls)"
+                }
             )
         )
     }
@@ -424,6 +539,7 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
 
         panelView?.render(
             settings = currentSettings,
+            tableDetected = currentTableBounds != null,
             balls = detectedBalls,
             selectedTargetBallId = selectedTargetBallId,
             requestedPocket = requestedPocket,
@@ -440,14 +556,17 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
     private fun applyPanelWidth(widthDp: Int) {
         val pv = panelView ?: return
         val params = panelParams ?: return
-        val px = dp(widthDp.coerceIn(228, 360))
+        val px = effectivePanelWidthPx(widthDp)
         if (params.width != px) {
             params.width = px
+            val screenW = resources.displayMetrics.widthPixels
+            params.x = params.x.coerceIn(0, (screenW - px).coerceAtLeast(0))
             runCatching { windowManager.updateViewLayout(pv, params) }
         }
     }
 
     private fun removeOverlayWindows() {
+        puckFlashJob?.cancel()
         listOf(panelView, puckView, guidelineView).forEach { v ->
             if (v != null) runCatching { windowManager.removeView(v) }
         }
@@ -478,13 +597,15 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
     override fun onDragBy(dxPx: Int, dyPx: Int) {
         val pv = panelView ?: return
         val params = panelParams ?: return
-        params.x += dxPx
-        params.y += dyPx
+        val maxX = (resources.displayMetrics.widthPixels - params.width).coerceAtLeast(0)
+        val maxY = (resources.displayMetrics.heightPixels - dp(60)).coerceAtLeast(0)
+        params.x = (params.x + dxPx).coerceIn(0, maxX)
+        params.y = (params.y + dyPx).coerceIn(0, maxY)
         runCatching { windowManager.updateViewLayout(pv, params) }
     }
 
     override fun onScanClicked() {
-        scope.launch { performScan(forceRescan = true) }
+        scope.launch { performScan(forceRescan = true, fromAimButton = true) }
     }
 
     override fun onMinimizeClicked() = setPanelVisible(false)
@@ -516,9 +637,16 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
         scope.launch { settingsRepo.update { it.copy(autoDetectTable = !it.autoDetectTable) } }
     }
 
+    override fun onToggleGameMode() {
+        scope.launch {
+            val next = if (currentSettings.gameMode == GameMode.EIGHT_BALL) GameMode.NINE_BALL else GameMode.EIGHT_BALL
+            settingsRepo.update { it.copy(gameMode = next) }
+        }
+    }
+
     override fun onResizeDelta(deltaDp: Int) {
         scope.launch {
-            settingsRepo.update { it.copy(floatingPanelWidthDp = (it.floatingPanelWidthDp + deltaDp).coerceIn(228, 360)) }
+            settingsRepo.update { it.copy(floatingPanelWidthDp = (it.floatingPanelWidthDp + deltaDp).coerceIn(240, 380)) }
         }
     }
 

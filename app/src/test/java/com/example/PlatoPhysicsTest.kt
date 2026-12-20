@@ -230,4 +230,101 @@ class PlatoPhysicsTest {
         assertEquals(MotionPhase.STATIONARY, tracker.evaluate(b3))
         assertNull(tracker.rematchSelectedTarget(null, b3))
     }
+
+    @Test
+    fun `table detector ignores cyan your-turn badge above table and recovers felt above banner`() {
+        val w = 240
+        val h = 520
+        val bg = ColorMath.packArgb(255, 30, 26, 36)
+        val felt = ColorMath.packArgb(255, 62, 152, 68)
+        val cyanBadge = ColorMath.packArgb(255, 22, 165, 240)
+        val banner = ColorMath.packArgb(255, 10, 10, 12)
+        val px = IntArray(w * h) { bg }
+
+        // Table felt spans x=40..200 (160px wide), y=100..418 (318px tall, ratio 1.99)
+        for (y in 100 until 418) {
+            for (x in 40 until 200) {
+                px[y * w + x] = felt
+            }
+        }
+        // Bright cyan "Your Turn" pill high above the table
+        for (y in 32 until 54) {
+            for (x in 130 until 215) {
+                px[y * w + x] = cyanBadge
+            }
+        }
+        // Black foul notification banner covering top of felt (y=108..148)
+        for (y in 108 until 148) {
+            for (x in 30 until 210) {
+                px[y * w + x] = banner
+            }
+        }
+
+        val bounds = TableDetector().detectTable(PixelFrame(w, h, px), forceRescan = true)
+        assertNotNull("Table should be detected despite badge and banner", bounds)
+        assertTrue("Top bound (${bounds!!.topPx}) should ignore cyan badge at y=32", bounds.topPx > 85f)
+        assertTrue("Top bound (${bounds.topPx}) should recover felt above banner near y=100", bounds.topPx < 120f)
+        assertTrue("Bottom bound (${bounds.bottomPx}) should align near y=418", bounds.bottomPx in 405f..425f)
+    }
+
+    @Test
+    fun `ball detector severs aiming line and distinguishes white cue ball from striped yellow 9-ball`() {
+        val w = 360
+        val h = 760
+        val bg = ColorMath.packArgb(255, 28, 24, 34)
+        val felt = ColorMath.packArgb(255, 62, 152, 68)
+        val white = ColorMath.packArgb(255, 248, 250, 252)
+        val yellow = ColorMath.packArgb(255, 242, 200, 32)
+        val px = IntArray(w * h) { bg }
+
+        // Felt 240x476 -> expected R ~ 6.2 px (half-res scale)
+        for (y in 140 until 616) {
+            for (x in 60 until 300) {
+                px[y * w + x] = felt
+            }
+        }
+
+        fun drawDisc(cx: Int, cy: Int, r: Int, color: Int) {
+            for (y in (cy - r)..(cy + r)) {
+                for (x in (cx - r)..(cx + r)) {
+                    if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r) {
+                        px[y * w + x] = color
+                    }
+                }
+            }
+        }
+
+        // Draw Plato-style thin white aiming line connecting cue ball (175, 420) to 9-ball (245, 340)
+        for (t in 0..100) {
+            val lx = 175 + ((245 - 175) * t) / 100
+            val ly = 420 + ((340 - 420) * t) / 100
+            px[ly * w + lx] = white
+            px[(ly + 1) * w + lx] = white
+        }
+
+        // Cue ball (pure white, r=7)
+        drawDisc(175, 420, 7, white)
+
+        // Yellow striped 9-ball (white caps + yellow middle band, r=7)
+        drawDisc(245, 340, 7, white)
+        for (y in 337..343) {
+            for (x in 238..252) {
+                if ((x - 245) * (x - 245) + (y - 340) * (y - 340) <= 49) {
+                    px[y * w + x] = yellow
+                }
+            }
+        }
+
+        val frame = PixelFrame(w, h, px)
+        val bounds = TableDetector().detectTable(frame, forceRescan = true)
+        assertNotNull("Table should be detected", bounds)
+        val balls = BallDetector().detectBalls(frame, bounds!!, GameMode.NINE_BALL)
+        assertEquals("Should detect exactly 2 separate balls (cue + 9-ball), got $balls", 2, balls.size)
+
+        val cue = balls.firstOrNull { it.id == 0 }
+        val nine = balls.firstOrNull { it.id == 9 }
+        assertNotNull("Cue ball (id=0) must be detected", cue)
+        assertNotNull("Yellow striped 9-ball (id=9) must be detected", nine)
+        assertTrue("Cue ball should be lower on table (larger y) than 9-ball", cue!!.position.y > nine!!.position.y)
+    }
 }

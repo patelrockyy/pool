@@ -191,20 +191,35 @@ class GuidelineOverlayView(context: Context) : View(context) {
             }
         }
 
-        // 3. Ball markers & IDs
+        // 3. Ball markers & IDs (outlined text instead of dark disc so auto-polls stay clean)
         for (ball in detectedBalls) {
             val pt = bounds.tableToScreen(ball.position)
-            if (ball.id == selectedTargetBallId && ball.id != 0) {
-                selectedBallPaint.alpha = alphaScale
-                canvas.drawCircle(pt.x, pt.y, ballRadPx * 1.55f, selectedBallPaint)
+            when {
+                ball.id == selectedTargetBallId && ball.id != 0 -> {
+                    selectedBallPaint.alpha = alphaScale
+                    canvas.drawCircle(pt.x, pt.y, ballRadPx * 1.50f, selectedBallPaint)
+                }
+                ball.id == 0 -> {
+                    cueLinePaint.alpha = (alphaScale * 0.72f).toInt()
+                    cueLinePaint.strokeWidth = 3.2f
+                    canvas.drawCircle(pt.x, pt.y, ballRadPx * 1.25f, cueLinePaint)
+                    cueLinePaint.strokeWidth = 7f
+                }
+                selectedTargetBallId == null -> {
+                    idlePocketPaint.alpha = (alphaScale * 0.85f).toInt()
+                    canvas.drawCircle(pt.x, pt.y, ballRadPx * 1.28f, idlePocketPaint)
+                }
             }
             if (showBallIds && ball.id != 0) {
-                val textY = pt.y - ballRadPx * 1.45f
-                badgeBgPaint.alpha = (alphaScale * 0.78f).toInt()
-                canvas.drawCircle(pt.x, textY - 8f, 15f, badgeBgPaint)
-                labelTextPaint.alpha = alphaScale
-                labelTextPaint.textSize = 20f
-                canvas.drawText(ball.id.toString(), pt.x, textY - 1f, labelTextPaint)
+                val textY = pt.y - ballRadPx * 1.38f
+                labelTextPaint.textSize = 21f
+                labelTextPaint.style = Paint.Style.STROKE
+                labelTextPaint.strokeWidth = 4.5f
+                labelTextPaint.color = Color.argb((alphaScale * 0.9f).toInt(), 8, 12, 20)
+                canvas.drawText(ball.id.toString(), pt.x, textY, labelTextPaint)
+                labelTextPaint.style = Paint.Style.FILL
+                labelTextPaint.color = Color.argb(alphaScale, 255, 255, 255)
+                canvas.drawText(ball.id.toString(), pt.x, textY, labelTextPaint)
             }
         }
 
@@ -212,14 +227,21 @@ class GuidelineOverlayView(context: Context) : View(context) {
         if (sol is ShotSolution.Valid) {
             drawValidSolution(canvas, bounds, sol, ballRadPx, alphaScale)
         } else if (sol is ShotSolution.Impossible && sol.suggestedSolution != null) {
-            // Subtle preview outline of suggested alternative without overriding user selection
+            // Subtle preview of full suggested alternative without overriding user's requested pocket
             val alt = sol.suggestedSolution
-            suggestedPocketPaint.alpha = (alphaScale * 0.55f).toInt()
+            suggestedPocketPaint.alpha = (alphaScale * 0.62f).toInt()
+            for ((a, b) in alt.cueSegments) {
+                val pa = bounds.tableToScreen(a)
+                val pb = bounds.tableToScreen(b)
+                canvas.drawLine(pa.x, pa.y, pb.x, pb.y, suggestedPocketPaint)
+            }
             for ((a, b) in alt.targetSegments) {
                 val pa = bounds.tableToScreen(a)
                 val pb = bounds.tableToScreen(b)
                 canvas.drawLine(pa.x, pa.y, pb.x, pb.y, suggestedPocketPaint)
             }
+            val gp = bounds.tableToScreen(alt.ghostBall)
+            canvas.drawCircle(gp.x, gp.y, ballRadPx, suggestedPocketPaint)
         }
 
         canvas.restore()
