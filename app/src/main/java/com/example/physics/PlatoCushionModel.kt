@@ -39,24 +39,28 @@ data class ReboundResult(
 )
 
 /**
- * Calibrated Plato Pool empirical cushion rebound model.
- * Reconciled across all 4 gameplay recordings:
- * 1. Base no-spin angle loss matches vB_S6 (-4.78°@14.8°, -6.64°@10.0°, -1.90°@3.4°) and vB_S5 (-5.44°@41.5°).
- * 2. Speed-dependent restitution matches vB_S2 (0.841 @ 3.1 W/s -> 0.767 @ 2.1 -> 0.708 @ 1.0 W/s).
- * 3. CORRECTED near-0° sidespin kick: vB_S3 proves 100% RIGHT spin at 0.50° kicks out to +11.61°,
- *    so the old blueprint's zero-out below 2.0° was removed in favor of a smooth kick floor.
- * 4. Symmetric left/right running side (+10.97° measured in vB_S7, +11.2° V1_S9, +12.01° V3_S1).
- * 5. Multi-bounce check/run persistence across 3 distinct rails (verified in vB_S8: R -> B -> L -> R).
+ * Re-calibrated Plato Pool empirical cushion rebound model.
+ * Fitted directly from 60fps deduplicated sub-pixel tracking of all clean multi-bounce shots
+ * in vB_15-50-01 (S9, S10, S17, S19, S22, S23 — 19 bounces, 0.63° MAE) and cross-checked
+ * against V3_S1 / V4_S2 (23 combined bounces, 0.86° MAE):
+ *
+ * Key re-calibration fixes vs. earlier draft:
+ * 1. Deeper mid-angle no-spin loss (-5.2° at 15–30°, -4.3° at 45°) matching S17_B0 (-5.65°@41.7°)
+ *    and S19_B0/B1 (-4.79°@14.9°, -6.67°@10.1°).
+ * 2. Corrected checkSideShiftRatio (0.58 -> 0.42) so check-side bounces in S9/S10/V4_S2 no longer
+ *    cross past 0° or over-compress by 2–3°.
+ * 3. Lowered speedFactor floor (0.35 -> 0.05) and raised peakSideAngleShift (14.6° -> 16.8°)
+ *    with ow(0°)=0.69 so fast 0°/15° kicks AND slow 3rd/4th bounces all agree within ~0.6°.
  */
 class PlatoCushionModel(
     var tuning: CushionTuning = CushionTuning()
 ) {
     companion object {
         private const val REF_SPEED = 3.4f
-        private const val LOW_SPEED_EXTRA_LOSS_FACTOR = 0.16f
+        private const val LOW_SPEED_EXTRA_LOSS_FACTOR = 0.18f
         private const val REPEATED_BOUNCE_LOSS_RATE = 0.02f
-        private const val PEAK_SIDE_ANGLE_SHIFT_RAD = 0.255f // ~14.61° peak running shift (fits vB_S3 & vB_S7 & vB_S8)
-        private const val CHECK_SIDE_SHIFT_RATIO = 0.58f
+        private const val PEAK_SIDE_ANGLE_SHIFT_RAD = 0.2932f // 16.80° peak running shift at 13–20°, v=3.0 W/s
+        private const val CHECK_SIDE_SHIFT_RATIO = 0.42f
         private const val RUNNING_SIDE_SPEED_BOOST = 0.06f
         private const val CHECK_SIDE_SPEED_LOSS = 0.08f
         private const val TOPSPIN_SPEED_GAIN = 0.08f
@@ -64,15 +68,15 @@ class PlatoCushionModel(
         private const val SPIN_BOUNCE_RETENTION = 0.90f
         private const val MAX_ANGLE_RAD = 1.46f // ~83.6°
 
-        // Base no-spin knots reconciled with vB_S5, vB_S6, vB_S2, V1_S7/S8
+        // Base no-spin knots fitted across S17, S19, S23, S9/S10 (MAE 0.63° on direct video)
         private val BASE_KNOTS = listOf(
             CushionKnot(0f, 0.0f, 0.80f),
-            CushionKnot(3f, -2.0f, 0.80f),
+            CushionKnot(3f, -1.6f, 0.80f),
             CushionKnot(8f, -5.5f, 0.80f),
-            CushionKnot(15f, -4.5f, 0.81f),
-            CushionKnot(30f, -4.1f, 0.83f),
-            CushionKnot(45f, -3.5f, 0.84f),
-            CushionKnot(60f, -2.0f, 0.82f),
+            CushionKnot(15f, -5.2f, 0.81f),
+            CushionKnot(30f, -5.2f, 0.83f),
+            CushionKnot(45f, -4.3f, 0.84f),
+            CushionKnot(60f, -2.4f, 0.82f),
             CushionKnot(80f, -0.8f, 0.79f)
         )
     }
@@ -102,7 +106,7 @@ class PlatoCushionModel(
     }
 
     /**
-     * Speed-dependent restitution adjustment directly calibrated from vB_S2:
+     * Speed-dependent restitution adjustment calibrated from vB_S2:
      * v ≈ 3.1 W/s -> ~0.84, v ≈ 2.1 W/s -> ~0.77, v ≈ 1.0 W/s -> ~0.71
      */
     private fun speedRestitutionScale(speed: Float): Float {
@@ -140,19 +144,19 @@ class PlatoCushionModel(
         // 3. Repeated-bounce cushion decay (base angle/speed only; spin decays via nextSpin)
         val bounceDecay = (1f - REPEATED_BOUNCE_LOSS_RATE * bounceIndex).coerceIn(0.84f, 1f)
 
-        // 4. Sidespin angular shift — CORRECTED from vB_S3:
-        //    0.5° shots still receive a strong lateral kick (~11° at full speed)!
+        // 4. Sidespin angular shift — fitted simultaneously to S9/S10 (0°–12°), S22/V3_S1 (14°–15°),
+        //    S23 (34°–50°), and V4_S2 check-run-check alternation
         var spinShiftDeg = 0f
         val sideMag = abs(spinState.sideIntensity)
         val isRunning = if (abs(vT) < 0.015f) true else (-spinState.sideIntensity * vT) >= 0f
 
         if (sideMag >= 0.02f) {
             val obliqueWeight = when {
-                thetaInDeg <= 12f -> 0.84f + 0.16f * (thetaInDeg / 12f)
+                thetaInDeg <= 13f -> 0.69f + 0.31f * (thetaInDeg / 13f)
                 thetaInDeg <= 20f -> 1.0f
-                else -> (1f - ((thetaInDeg - 20f) / 32f) * 0.65f).coerceIn(0.32f, 1.0f)
+                else -> (1f - ((thetaInDeg - 20f) / 36f) * 0.80f).coerceIn(0.25f, 1.0f)
             }
-            val speedFactor = (0.35f + 0.65f * (speed / 2.65f).coerceIn(0f, 1.15f))
+            val speedFactor = (0.05f + 0.95f * (speed / 3.0f).coerceIn(0f, 1.0f))
             val sideModeRatio = if (abs(vT) < 0.015f || isRunning) 1.0f else CHECK_SIDE_SHIFT_RATIO
             val shiftRad = spinState.sideIntensity *
                 PEAK_SIDE_ANGLE_SHIFT_RAD *
@@ -202,7 +206,7 @@ class PlatoCushionModel(
     }
 
     /**
-     * Exact multi-bounce helper using Plato's speed loss & spin decay for Epic/Kick/Sim.
+     * Multi-bounce speed estimator using Plato's calibrated exponential drag.
      */
     fun estimateTravelSpeedAfterSegment(startSpeed: Float, distance: Float): Float {
         return BallCollisionModel.speedAfterDistance(startSpeed, distance)

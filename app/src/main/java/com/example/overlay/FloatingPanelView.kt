@@ -332,7 +332,10 @@ class FloatingPanelView(
                 val railText = if (solution.cushionContacts.isNotEmpty()) {
                     " [${solution.cushionContacts.joinToString("→") { it.edge.shortCode }}]"
                 } else ""
-                statusLabel.text = "#${solution.targetBall.id}→${solution.requestedPocket.shortCode}$railText ${"%.0f".format(solution.cutAngleDeg)}°"
+                val pwrText = if (solution.cushionContacts.isNotEmpty()) {
+                    " P${(solution.recommendedPower01 * 100f).toInt()}%"
+                } else ""
+                statusLabel.text = "#${solution.targetBall.id}→${solution.requestedPocket.shortCode}$railText ${"%.0f".format(solution.cutAngleDeg)}°$pwrText"
                 statusLabel.setTextColor(cEmerald)
             }
             solution is ShotSolution.Impossible -> {

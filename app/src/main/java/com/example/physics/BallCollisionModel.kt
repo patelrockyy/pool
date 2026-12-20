@@ -25,8 +25,8 @@ data class SimulationStep(
 
 /**
  * Reconciled ball drag, table friction, and ball-to-ball collision model.
- * MAJOR CORRECTION from vB_S6/vB_S2:
- * Plato Pool uses EXPONENTIAL LINEAR DRAG (dv/dt = -0.55 * v - 0.04) rather than
+ * MAJOR CORRECTION from 60fps deduplicated tracking (S9, S10, S17, S19, S23):
+ * Plato Pool uses EXPONENTIAL LINEAR DRAG (dv/dt = -0.66 * v - 0.04) rather than
  * constant Coulomb deceleration (0.56 W/s²).
  */
 class BallCollisionModel(
@@ -36,8 +36,8 @@ class BallCollisionModel(
         const val MIN_INITIAL_SPEED: Float = 0.65f
         const val MAX_INITIAL_SPEED: Float = 4.25f
 
-        /** Measured from vB_S6: decel/v = 0.545, 0.545, 0.571, 0.700 /s */
-        const val LINEAR_DRAG_RATE: Float = 0.55f
+        /** Fitted from 60fps unique-frame segments (S9/S10/S17/S19/S23): effective k≈0.75/s with 0.04/v floor -> k=0.66/s */
+        const val LINEAR_DRAG_RATE: Float = 0.66f
         const val COULOMB_FLOOR_DECEL: Float = 0.04f
         const val SLIDING_FRICTION_EXTRA: Float = 0.14f
 

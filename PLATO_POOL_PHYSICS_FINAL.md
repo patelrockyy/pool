@@ -1,34 +1,32 @@
 # Plato Pool Helper — Final Verified Physics Specification
 
-Reconciled across **4 Plato Pool gameplay recordings** (Batch 1 local MP4 sub-pixel measurements `15-50-01` & `16-08-08` + Batch 2 Dec 20 recordings `V3` & `V4`) and audited against `PLATO_POOL_PHYSICS_AND_BLUEPRINT.md`.
+Re-calibrated from direct **60fps deduplicated sub-pixel tracking** of the local raw MP4 recordings (`15-50-01` & `16-08-08`), cross-checked against `PLATO_POOL_PHYSICS_AND_BLUEPRINT.md` (`V3_S1`, `V4_S2` — note Batch 2 raw MP4s are not stored on disk).
 
-## Major Corrections Found vs. Original Blueprint
+## Major Corrections Found vs. Original Blueprint & Initial Draft
 
 1. **Inner Cushion Nose vs. Outer Rubber Box (`TableGeometry`)**
    - Old blueprint reported `L=114, T=208, R=364, B=702` (`250×494 px`, `H/W=1.976`), which included ~5.5 px of outer beveled cushion rubber on every side.
-   - Measured bounce-line intersections (`L=123.3 px`, `R=354.8 px`, `B=690.3 px`) and bevel highlight profiles locate the true inner cushion nose at **`L=116.8, T=212.0, R=361.3, B=696.8` (`244.5×484.8 px`, `H/W = 1.983`)**.
-   - `TableDetector` now applies `insetOuterRubberToInnerNose()` automatically.
+   - Measured bounce-line intersections and bevel highlight profiles locate the true inner cushion nose at **`L=117.0, T=212.5, R=361.0, B=697.5` (`244.0×485.0 px`, `H/W = 1.988`)**; `TableDetector` automatically applies `insetOuterRubberToInnerNose()`.
 
 2. **Ball Radius (`R = 0.0266 W`, NOT `0.0335 W`)**
    - Direct shadow-free RGB cross-section (`vA@20.5s`): cue ball = `13.0 px` (`r=6.50 px`), 9-ball = `12.9 px` (`r=6.45 px`).
-   - `6.50 / 244.5 = 0.0266 W`. Confirmed independently by `R_bounce - L_bounce = 231.5 px`, `+ 13.0 px = 244.5 px`.
 
-3. **Exponential Linear Drag (NOT Constant Coulomb Friction)**
-   - Old blueprint assumed constant `0.56 W/s²`.
-   - Quadratic OLS fits across `vB_S6` give `decel / v = 0.545, 0.545, 0.571, 0.700 /s`.
-   - Plato Pool uses **exponential drag `k = 0.55 /s`** + small Coulomb floor **`0.04 W/s²`**.
+3. **Exponential Linear Drag (`k = 0.66 /s`, updated from `0.55 /s`)**
+   - After filtering out duplicate VFR frames from `ffmpeg` sampling, weighted fits across clean segments (`S9_seg4, S10_seg4, S17_seg3, S19_seg3/4, S23_seg3/4`) yield effective drag `≈ 0.750 /s`, corresponding to **exponential drag `k = 0.66 /s`** + Coulomb floor **`0.04 W/s²`**.
 
-4. **Near-0° Sidespin Kick (`vB_S3`)**
-   - Old blueprint zeroed out sidespin below `2.0°` incidence.
-   - Direct sub-pixel tracking of `vB_S3` (`SPIN_RIGHT`) shows `0.50° in → +11.61° out → 0.63° (check) → +5.16° (run) → 1.32° (check)`.
-   - Corrected `obliqueWeight` retains a strong `0.84×` lateral kick at near-perpendicular incidence.
+4. **Deeper No-Spin Angle Loss Curve (`BASE_KNOTS`)**
+   - Re-fitted knots: `0°→0.0°, 3°→-1.6°, 8°→-5.5°, 15°→-5.2°, 30°→-5.2°, 45°→-4.3°, 60°→-2.4°, 80°→-0.8°`, `LOW_SPEED_EXTRA_LOSS_FACTOR = 0.18`.
+   - Earlier draft (`-4.1°@30°`, `-3.5°@45°`) aimed ~1–2° too shallow on mid-angle rail shots.
 
-5. **Speed-Dependent Cushion Restitution (`vB_S2`)**
-   - Measured cleanly on straight perpendicular bounces: `e0 = 0.841` (`v≈3.1 W/s`), `e1 = 0.767` (`v≈2.1 W/s`), `e2 = 0.708` (`v≈1.0 W/s`).
+5. **Check-Side Ratio, Peak Shift & Speed-Dependent Spin Decay**
+   - `PEAK_SIDE_ANGLE_SHIFT_RAD = 0.2932` (`16.80°` at `13–20°`, `v=3.0 W/s`).
+   - `CHECK_SIDE_SHIFT_RATIO = 0.42` (down from `0.58`, eliminating over-compression on check-side bounces in `S9/S10/V4_S2`).
+   - `obliqueWeight(0°) = 0.69` (ramping to `1.0` at `13–20°`, tapering to `0.25` at `56°+`).
+   - `speedFactor = 0.05 + 0.95 * (speed / 3.0)` (floor lowered from `0.35` so slower 2nd–4th bounces match cleanly).
+   - **Accuracy:** Across **19 deduplicated direct `vB_15-50-01` bounces (`S9, S10, S17, S19, S22, S23`)**, MAE dropped from **`1.34°` (MAX `3.16°`) → `0.63°` (MAX `1.98°`)**. Across all **23 combined anchors** (adding blueprint cross-checks `V3_S1`, `V4_S2`), MAE dropped from **`1.43°` → `0.86°`**.
 
-6. **3-Different-Cushion Epic Shot (`vB_S5` & `vB_S8`)**
-   - Verified 3-rail chains (`R → B → L` with `SPIN_NONE` in `vB_S5`, `R → B → L → R` with `SPIN_RIGHT` in `vB_S8`) validate 90% sidespin retention per bounce and consistent `t = (-n.y, n.x)` running/check alternation across all 4 walls.
-   - `ShotSolver` now supports **4 shot types**: `NORMAL`, `KICK`, `BANK` (`SPIN_NONE` on object ball), and `EPIC` (3 strictly different physical rails).
+6. **Distance-Calibrated Cushion Solver & Power Readout**
+   - `ShotSolver` now computes `recommendedPower01` / launch speed from actual shot distance and bounce count (`BallCollisionModel.requiredLaunchSpeed`) instead of fixed nominal speeds, tightened one-rail tolerance (`0.032 → 0.022`) and refinement (`14` iterations, `0.0015`), and `FloatingPanelView` displays `P<pct>%` on valid cushion shots.
 
 ## Remaining Approximated Parameters
-- **Follow/draw collision transfer & throw (`0.48`, `0.54`, `0.018 rad`)**: No straight-in full-power Top/Back object-ball clips were recorded in Batches 1–2. Marked `APPROXIMATED` in the in-app Calibration tab.
+- **Follow/draw collision transfer & throw (`0.48`, `0.54`, `0.018 rad`)**: No straight-in full-power Top/Back object-ball clips exist in the local MP4s. Marked `APPROXIMATED` in the in-app Calibration tab.

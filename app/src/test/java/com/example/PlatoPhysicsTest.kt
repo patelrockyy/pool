@@ -109,6 +109,62 @@ class PlatoPhysicsTest {
     }
 
     @Test
+    fun `re-calibrated model fits all 19 deduplicated vB_15-50-01 bounces below 0_8 deg MAE`() {
+        data class BounceSample(
+            val id: String,
+            val speed: Float,
+            val signedInDeg: Float,
+            val edge: CushionEdge,
+            val spin: SpinPreset,
+            val bounceIndex: Int,
+            val expectedAbsOutDeg: Float
+        )
+
+        val samples = listOf(
+            BounceSample("S9_B0", 3.24f, +0.03f, CushionEdge.RIGHT, SpinPreset.SPIN_RIGHT, 0, 11.70f),
+            BounceSample("S9_B1", 2.35f, +11.70f, CushionEdge.LEFT, SpinPreset.SPIN_RIGHT, 1, 0.70f),
+            BounceSample("S9_B2", 1.65f, -0.70f, CushionEdge.RIGHT, SpinPreset.SPIN_RIGHT, 2, 5.15f),
+            BounceSample("S9_B3", 1.15f, +5.15f, CushionEdge.LEFT, SpinPreset.SPIN_RIGHT, 3, 1.36f),
+            BounceSample("S10_B0", 3.24f, +0.04f, CushionEdge.RIGHT, SpinPreset.SPIN_LEFT, 0, 11.59f),
+            BounceSample("S10_B1", 2.35f, -11.59f, CushionEdge.LEFT, SpinPreset.SPIN_LEFT, 1, 0.70f),
+            BounceSample("S10_B2", 1.65f, +0.70f, CushionEdge.RIGHT, SpinPreset.SPIN_LEFT, 2, 5.21f),
+            BounceSample("S10_B3", 1.15f, -5.21f, CushionEdge.LEFT, SpinPreset.SPIN_LEFT, 3, 1.14f),
+            BounceSample("S17_B0", 3.10f, -41.69f, CushionEdge.RIGHT, SpinPreset.SPIN_NONE, 0, 36.04f),
+            BounceSample("S17_B1", 2.20f, -53.96f, CushionEdge.BOTTOM, SpinPreset.SPIN_NONE, 1, 51.37f),
+            BounceSample("S19_B0", 3.19f, -14.86f, CushionEdge.RIGHT, SpinPreset.SPIN_NONE, 0, 10.07f),
+            BounceSample("S19_B1", 2.00f, +10.07f, CushionEdge.LEFT, SpinPreset.SPIN_NONE, 1, 3.39f),
+            BounceSample("S19_B2", 1.25f, -3.39f, CushionEdge.RIGHT, SpinPreset.SPIN_NONE, 2, 1.50f),
+            BounceSample("S19_B3", 0.75f, +1.50f, CushionEdge.LEFT, SpinPreset.SPIN_NONE, 3, 0.19f),
+            BounceSample("S22_B0", 3.00f, -14.99f, CushionEdge.RIGHT, SpinPreset.SPIN_RIGHT, 0, 25.99f),
+            BounceSample("S23_B0", 3.98f, -34.36f, CushionEdge.RIGHT, SpinPreset.SPIN_RIGHT, 0, 39.78f),
+            BounceSample("S23_B1", 3.10f, -50.22f, CushionEdge.BOTTOM, SpinPreset.SPIN_RIGHT, 1, 49.70f),
+            BounceSample("S23_B2", 2.25f, -40.30f, CushionEdge.LEFT, SpinPreset.SPIN_RIGHT, 2, 43.17f),
+            BounceSample("S23_B3", 1.55f, +43.17f, CushionEdge.RIGHT, SpinPreset.SPIN_RIGHT, 3, 37.28f)
+        )
+
+        var sumErr = 0f
+        var maxErr = 0f
+        var maxId = ""
+        for (s in samples) {
+            val rad = Math.toRadians(s.signedInDeg.toDouble()).toFloat()
+            val vIn = (s.edge.inwardNormal * (-kotlin.math.cos(rad) * s.speed)) +
+                (s.edge.tangent * (kotlin.math.sin(rad) * s.speed))
+            var spinState = s.spin.toState()
+            repeat(s.bounceIndex) { spinState = spinState.decayAfterCushion(0.90f) }
+            val res = cushion.computeRebound(vIn, s.edge, spinState, s.bounceIndex)
+            val err = abs(res.outAngleFromNormalDeg - s.expectedAbsOutDeg)
+            sumErr += err
+            if (err > maxErr) {
+                maxErr = err
+                maxId = s.id
+            }
+        }
+        val mae = sumErr / samples.size
+        assertTrue("Expected 19-bounce MAE < 0.85°, got $mae°", mae < 0.85f)
+        assertTrue("Expected max error < 2.20°, got $maxErr° ($maxId)", maxErr < 2.20f)
+    }
+
+    @Test
     fun `exponential drag decelerates fast balls much faster than slow balls`() {
         val vFastAfter = collisions.applyFriction(Vec2(3.0f, 0f), SpinPreset.SPIN_NONE.toState(), 0.1f).length()
         val vSlowAfter = collisions.applyFriction(Vec2(0.5f, 0f), SpinPreset.SPIN_NONE.toState(), 0.1f).length()

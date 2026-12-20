@@ -61,11 +61,9 @@ class ShotSolver(
     companion object {
         private const val MIN_CUT_DOT = 0.14f // reject > ~81.9° cut
         private const val MIN_RAIL_NORMAL_DIST = 0.020f
-        private const val KICK_NOMINAL_SPEED = 2.75f
-        private const val BANK_NOMINAL_SPEED = 2.35f
         private const val EPIC_LAUNCH_SPEED = 3.95f
         private const val EPIC_MIN_ARRIVAL_SPEED = 0.40f
-        private const val MAX_SOLVE_ERR_ONE_RAIL = 0.032f
+        private const val MAX_SOLVE_ERR_ONE_RAIL = 0.022f
         private const val MAX_SOLVE_ERR_EPIC = 0.055f
 
         /**
@@ -214,13 +212,16 @@ class ShotSolver(
         val spinState = spinPreset.toState()
 
         for (edge in CushionEdge.entries) {
+            val estKickDist = cue.position.distanceTo(ghost) * 1.25f + target.position.distanceTo(pocket.center)
+            val nominalSpeed = BallCollisionModel.requiredLaunchSpeed(estKickDist, 1, spinPreset)
+                .coerceIn(2.10f, 3.85f)
             val contact = solveOneCushionContact(
                 start = cue.position,
                 end = ghost,
                 edge = edge,
                 radius = cue.radius,
                 spinState = spinState,
-                nominalSpeed = KICK_NOMINAL_SPEED
+                nominalSpeed = nominalSpeed
             ) ?: continue
 
             val cgDir = (ghost - contact.point).normalized()
@@ -274,13 +275,16 @@ class ShotSolver(
         val objectSpin = SpinPreset.SPIN_NONE.toState()
 
         for (edge in CushionEdge.entries) {
+            val estBankDist = target.position.distanceTo(pocket.center) * 1.25f
+            val nominalObjSpeed = BallCollisionModel.requiredLaunchSpeed(estBankDist, 1, SpinPreset.SPIN_NONE)
+                .coerceIn(1.75f, 3.45f)
             val contact = solveOneCushionContact(
                 start = target.position,
                 end = pocket.center,
                 edge = edge,
                 radius = target.radius,
                 spinState = objectSpin,
-                nominalSpeed = BANK_NOMINAL_SPEED
+                nominalSpeed = nominalObjSpeed
             ) ?: continue
 
             val tbDir = (contact.point - target.position).normalized()
@@ -631,11 +635,11 @@ class ShotSolver(
         var loErr: Float? = null
         var hiErr: Float? = null
 
-        repeat(10) {
+        repeat(14) {
             val clampedT = tGuess.coerceIn(range)
             val res = evalErr(clampedT) ?: return null
             val err = res.first
-            if (abs(err) < 0.004f) return@repeat
+            if (abs(err) < 0.0015f) return@repeat
 
             if (err < 0f) {
                 loT = max(loT, clampedT)
