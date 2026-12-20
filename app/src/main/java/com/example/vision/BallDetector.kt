@@ -151,8 +151,9 @@ class BallDetector {
                 val fillRatio = count.toFloat() / (boxW * boxH).toFloat()
                 if (fillRatio < 0.36f) continue
 
-                val centerX = sumX / count
-                val centerY = sumY / count
+                val coarseCx = sumX / count
+                val coarseCy = sumY / count
+                val (centerX, centerY) = refineBallCenter(frame, coarseCx, coarseCy, expectedRadiusPx * 1.12f, hsv)
                 val tablePos = bounds.screenToTable(centerX, centerY)
 
                 // Sample color ratios directly from un-eroded pixels inside expected ball radius
@@ -267,6 +268,51 @@ class BallDetector {
         }
 
         return result.sortedBy { it.id }
+    }
+
+    private fun refineBallCenter(
+        frame: PixelFrame,
+        coarseCx: Float,
+        coarseCy: Float,
+        searchRadiusPx: Float,
+        hsv: FloatArray
+    ): Pair<Float, Float> {
+        val rInt = max(2, searchRadiusPx.toInt())
+        val rSq = searchRadiusPx * searchRadiusPx
+        val x0 = (coarseCx.toInt() - rInt).coerceIn(0, frame.width - 1)
+        val x1 = (coarseCx.toInt() + rInt).coerceIn(0, frame.width - 1)
+        val y0 = (coarseCy.toInt() - rInt).coerceIn(0, frame.height - 1)
+        val y1 = (coarseCy.toInt() + rInt).coerceIn(0, frame.height - 1)
+
+        var sumX = 0f
+        var sumY = 0f
+        var count = 0
+        for (y in y0..y1) {
+            val dy = y - coarseCy
+            val rowOffset = y * frame.width
+            for (x in x0..x1) {
+                val dx = x - coarseCx
+                if (dx * dx + dy * dy <= rSq) {
+                    if (!ColorMath.isPoolFeltColor(frame.pixels[rowOffset + x], hsv)) {
+                        sumX += x
+                        sumY += y
+                        count++
+                    }
+                }
+            }
+        }
+        return if (count >= 6) {
+            val rx = sumX / count
+            val ry = sumY / count
+            // Reject outliers (e.g. if a ball touches a thick rail border or another ball)
+            if (kotlin.math.hypot(rx - coarseCx, ry - coarseCy) <= searchRadiusPx * 0.45f) {
+                rx to ry
+            } else {
+                coarseCx to coarseCy
+            }
+        } else {
+            coarseCx to coarseCy
+        }
     }
 
     private data class DiscStats(

@@ -20,6 +20,8 @@ import com.example.physics.PocketId
 import com.example.physics.ShotSolution
 import com.example.physics.ShotType
 import com.example.physics.SpinPreset
+import com.example.vision.AimAlignmentResult
+import com.example.vision.AlignmentStatus
 
 interface FloatingPanelCallbacks {
     fun onDragBy(dxPx: Int, dyPx: Int)
@@ -32,6 +34,7 @@ interface FloatingPanelCallbacks {
     fun onSpinSelected(spin: SpinPreset)
     fun onToggleGuidelines()
     fun onToggleAutoDetect()
+    fun onToggleAlignCheck()
     fun onToggleGameMode()
     fun onResizeDelta(deltaDp: Int)
     fun onOpacityChanged(opacity: Float)
@@ -58,6 +61,7 @@ class FloatingPanelView(
     private val btnOptions: TextView
     private val btnShowHide: TextView
     private val btnAuto: TextView
+    private val btnAlign: TextView
     private val btnMode: TextView
     private val opacityBar: SeekBar
 
@@ -244,15 +248,18 @@ class FloatingPanelView(
                 bottomMargin = dp(3)
             }
         }
-        btnShowHide = makeGridButton("Lines: ON", weight = 1.2f) { callbacks.onToggleGuidelines() }
-        btnAuto = makeGridButton("Auto: ON", weight = 1.1f) { callbacks.onToggleAutoDetect() }
-        btnMode = makeGridButton("8B", weight = 0.7f) { callbacks.onToggleGameMode() }
+        btnShowHide = makeGridButton("Lines: ON", weight = 1.1f) { callbacks.onToggleGuidelines() }
+        btnAuto = makeGridButton("Auto: ON", weight = 1.0f) { callbacks.onToggleAutoDetect() }
+        btnAlign = makeGridButton("Chk: ON", weight = 1.0f) { callbacks.onToggleAlignCheck() }
+        btnMode = makeGridButton("8B", weight = 0.65f) { callbacks.onToggleGameMode() }
         utilRow.addView(btnShowHide)
-        utilRow.addView(makeSpacer(3))
+        utilRow.addView(makeSpacer(2))
         utilRow.addView(btnAuto)
-        utilRow.addView(makeSpacer(3))
+        utilRow.addView(makeSpacer(2))
+        utilRow.addView(btnAlign)
+        utilRow.addView(makeSpacer(2))
         utilRow.addView(btnMode)
-        utilRow.addView(makeSpacer(3))
+        utilRow.addView(makeSpacer(2))
         utilRow.addView(makeMiniAction("W–", cSurface, Color.WHITE) { callbacks.onResizeDelta(-20) })
         utilRow.addView(makeSpacer(2))
         utilRow.addView(makeMiniAction("W+", cSurface, Color.WHITE) { callbacks.onResizeDelta(+20) })
@@ -293,7 +300,9 @@ class FloatingPanelView(
         selectedTargetBallId: Int?,
         requestedPocket: PocketId,
         solution: ShotSolution?,
-        motionInProgress: Boolean
+        motionInProgress: Boolean,
+        alignmentResult: AimAlignmentResult? = null,
+        alignCheckEnabled: Boolean = true
     ) {
         val objectBalls = balls.filter { it.id != 0 }
         val hasCue = balls.any { it.id == 0 }
@@ -335,8 +344,25 @@ class FloatingPanelView(
                 val pwrText = if (solution.cushionContacts.isNotEmpty()) {
                     " P${(solution.recommendedPower01 * 100f).toInt()}%"
                 } else ""
-                statusLabel.text = "#${solution.targetBall.id}→${solution.requestedPocket.shortCode}$railText ${"%.0f".format(solution.cutAngleDeg)}°$pwrText"
-                statusLabel.setTextColor(cEmerald)
+                if (alignmentResult != null) {
+                    val absDeg = kotlin.math.abs(alignmentResult.deltaDeg)
+                    val alignTag = when (alignmentResult.status) {
+                        AlignmentStatus.LOCKED -> "LOCK ${"%.1f".format(absDeg)}°"
+                        AlignmentStatus.CLOSE -> "${if (alignmentResult.deltaDeg >= 0f) "↻" else "↺"}${"%.1f".format(absDeg)}°"
+                        AlignmentStatus.OFF -> "${if (alignmentResult.deltaDeg >= 0f) "↻" else "↺"}${"%.1f".format(absDeg)}°"
+                    }
+                    statusLabel.text = "$alignTag • #${solution.targetBall.id}→${solution.requestedPocket.shortCode}$pwrText"
+                    statusLabel.setTextColor(
+                        when (alignmentResult.status) {
+                            AlignmentStatus.LOCKED -> cEmerald
+                            AlignmentStatus.CLOSE -> cAmber
+                            AlignmentStatus.OFF -> cCoral
+                        }
+                    )
+                } else {
+                    statusLabel.text = "#${solution.targetBall.id}→${solution.requestedPocket.shortCode}$railText ${"%.0f".format(solution.cutAngleDeg)}°$pwrText"
+                    statusLabel.setTextColor(cEmerald)
+                }
             }
             solution is ShotSolution.Impossible -> {
                 statusLabel.text = "NO ${solution.requestedPocket.shortCode}"
@@ -431,6 +457,10 @@ class FloatingPanelView(
         btnAuto.text = if (settings.autoDetectTable) "Auto: ON" else "Auto: OFF"
         btnAuto.background = roundedBg(if (settings.autoDetectTable) cAccent else cSurface, dp(6).toFloat(), Color.TRANSPARENT, 0)
         btnAuto.setTextColor(if (settings.autoDetectTable) Color.BLACK else Color.WHITE)
+
+        btnAlign.text = if (alignCheckEnabled) "Chk: ON" else "Chk: OFF"
+        btnAlign.background = roundedBg(if (alignCheckEnabled) cEmerald else cSurface, dp(6).toFloat(), Color.TRANSPARENT, 0)
+        btnAlign.setTextColor(if (alignCheckEnabled) Color.BLACK else Color.WHITE)
 
         btnMode.text = settings.gameMode.shortCode
 

@@ -37,9 +37,11 @@ import com.example.physics.ShotSolver
 import com.example.physics.ShotType
 import com.example.physics.SpinPreset
 import com.example.physics.TableScreenBounds
+import com.example.vision.AimAlignmentResult
 import com.example.vision.BallDetector
 import com.example.vision.MotionPhase
 import com.example.vision.MotionPhaseTracker
+import com.example.vision.PlatoAimLineDetector
 import com.example.vision.TableDetector
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +76,7 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
 
     private val tableDetector = TableDetector()
     private val ballDetector = BallDetector()
+    private val aimLineDetector = PlatoAimLineDetector()
     private val motionTracker = MotionPhaseTracker()
     private val cushionModel = PlatoCushionModel()
     private val shotSolver = ShotSolver(cushionModel)
@@ -89,12 +92,16 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
 
     private var currentSettings = HelperSettings()
     private var currentTableBounds: TableScreenBounds? = null
+    private var lastRawTableBounds: TableScreenBounds? = null
     private var detectedBalls: List<DetectedBall> = emptyList()
     private var selectedTargetBallId: Int? = null
     private var requestedPocket: PocketId = PocketId.TOP_RIGHT
     private var currentSolution: ShotSolution? = null
+    private var currentAlignment: AimAlignmentResult? = null
+    private var alignCheckEnabled = true
     private var motionInProgress = false
     private var captureJob: Job? = null
+    private var alignJob: Job? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -397,6 +404,38 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
                 }
             }
         }
+        alignJob?.cancel()
+        alignJob = scope.launch {
+            while (isActive) {
+                delay(320L)
+                if (alignCheckEnabled && !isScanning && !motionInProgress && currentSettings.showGuidelines) {
+                    performAlignmentCheck()
+                }
+            }
+        }
+    }
+
+    private suspend fun performAlignmentCheck() {
+        val rawBounds = lastRawTableBounds ?: return
+        val sol = currentSolution as? ShotSolution.Valid ?: run {
+            if (currentAlignment != null) {
+                currentAlignment = null
+                renderViewsOnly()
+            }
+            return
+        }
+        val firstAimPoint = when (sol.shotType) {
+            ShotType.KICK, ShotType.EPIC -> sol.cushionContacts.firstOrNull()?.point ?: sol.ghostBall
+            ShotType.NORMAL, ShotType.BANK -> sol.ghostBall
+        }
+        val det = withContext(Dispatchers.Default) {
+            val frame = captureManager.captureLatestFrame() ?: return@withContext null
+            aimLineDetector.detectAndCompare(frame, rawBounds, sol.cueStart, firstAimPoint)
+        }
+        if (det != currentAlignment) {
+            currentAlignment = det
+            renderViewsOnly()
+        }
     }
 
     private suspend fun performScan(forceRescan: Boolean, fromAimButton: Boolean) {
@@ -417,6 +456,7 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
         }
 
         val prevSelectedBall = detectedBalls.firstOrNull { it.id == selectedTargetBallId }
+        var capturedRawBounds: TableScreenBounds? = null
         val result: Triple<TableScreenBounds?, List<DetectedBall>, MotionPhase> = try {
             if (shouldHideOverlays) {
                 panelView?.visibility = View.INVISIBLE
@@ -429,6 +469,7 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
                     ?: return@withContext Triple(null, emptyList(), MotionPhase.STATIONARY)
                 val rawBounds = tableDetector.detectTable(frame, forceRescan)
                     ?: return@withContext Triple(null, emptyList(), MotionPhase.STATIONARY)
+                capturedRawBounds = rawBounds
                 val balls = ballDetector.detectBalls(frame, rawBounds, currentSettings.gameMode)
                 val scaledBounds = rawBounds.scaleToScreen(captureManager.realWidthPx, captureManager.realHeightPx)
                 Triple(scaledBounds, balls, motionTracker.evaluate(balls))
@@ -446,9 +487,11 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
         if (scaledBounds == null) {
             if (fromAimButton) {
                 currentTableBounds = null
+                lastRawTableBounds = null
                 detectedBalls = emptyList()
                 selectedTargetBallId = null
                 currentSolution = null
+                currentAlignment = null
                 flashPuck("NO", Color.argb(255, 251, 113, 133))
                 recomputeAndRender()
             }
@@ -465,7 +508,9 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
         }
 
         currentTableBounds = scaledBounds
+        lastRawTableBounds = capturedRawBounds
         motionInProgress = (phase == MotionPhase.IN_PROGRESS)
+        if (motionInProgress) currentAlignment = null
 
         // Freeze guideline updates during an active shot (unless user tapped AIM explicitly)
         if (phase == MotionPhase.STATIONARY || forceRescan) {
@@ -524,12 +569,18 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
             null
         }
 
+        if (currentSolution !is ShotSolution.Valid) currentAlignment = null
+        renderViewsOnly()
+    }
+
+    private fun renderViewsOnly() {
         guidelineView?.let { gv ->
             gv.tableBounds = currentTableBounds
             gv.detectedBalls = detectedBalls
             gv.selectedTargetBallId = selectedTargetBallId
             gv.requestedPocket = requestedPocket
             gv.solution = currentSolution
+            gv.alignmentResult = if (alignCheckEnabled) currentAlignment else null
             gv.showGuidelines = currentSettings.showGuidelines
             gv.extendedGuidelines = currentSettings.extendedGuidelines
             gv.showBallIds = currentSettings.showBallIds
@@ -544,7 +595,9 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
             selectedTargetBallId = selectedTargetBallId,
             requestedPocket = requestedPocket,
             solution = currentSolution,
-            motionInProgress = motionInProgress
+            motionInProgress = motionInProgress,
+            alignmentResult = if (alignCheckEnabled) currentAlignment else null,
+            alignCheckEnabled = alignCheckEnabled
         )
     }
 
@@ -577,6 +630,7 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
 
     private fun stopHelper() {
         captureJob?.cancel()
+        alignJob?.cancel()
         captureManager.stop()
         removeOverlayWindows()
         ProjectionTokenHolder.updateStatus(LiveServiceStatus(isRunning = false, statusMessage = "Stopped"))
@@ -586,6 +640,7 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
 
     override fun onDestroy() {
         captureJob?.cancel()
+        alignJob?.cancel()
         captureManager.stop()
         removeOverlayWindows()
         scope.cancel()
@@ -635,6 +690,12 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
 
     override fun onToggleAutoDetect() {
         scope.launch { settingsRepo.update { it.copy(autoDetectTable = !it.autoDetectTable) } }
+    }
+
+    override fun onToggleAlignCheck() {
+        alignCheckEnabled = !alignCheckEnabled
+        if (!alignCheckEnabled) currentAlignment = null
+        renderViewsOnly()
     }
 
     override fun onToggleGameMode() {

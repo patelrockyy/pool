@@ -11,12 +11,16 @@ import com.example.physics.DetectedBall
 import com.example.physics.PocketId
 import com.example.physics.ShotSolution
 import com.example.physics.ShotType
+import com.example.physics.TableGeometry
 import com.example.physics.TableScreenBounds
 import com.example.physics.Vec2
+import com.example.vision.AimAlignmentResult
+import com.example.vision.AlignmentStatus
 
 /**
  * Fullscreen touch-passthrough overlay view drawing guidelines in 1:1 raw physical screen coordinates.
  * Subtracts getLocationOnScreen() inside onDraw() to eliminate status bar / display cutout shifts.
+ * Line widths and cushion/ghost contact circles are scaled directly to Plato Pool's measured proportions.
  */
 class GuidelineOverlayView(context: Context) : View(context) {
 
@@ -33,6 +37,9 @@ class GuidelineOverlayView(context: Context) : View(context) {
         set(value) { field = value; invalidate() }
 
     var solution: ShotSolution? = null
+        set(value) { field = value; invalidate() }
+
+    var alignmentResult: AimAlignmentResult? = null
         set(value) { field = value; invalidate() }
 
     var showGuidelines: Boolean = true
@@ -55,106 +62,117 @@ class GuidelineOverlayView(context: Context) : View(context) {
 
     private val tableFramePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2.8f
-        color = Color.argb(130, 38, 196, 142)
+        strokeWidth = 2.0f
+        color = Color.argb(115, 38, 196, 142)
+    }
+
+    private val cueBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = Color.argb(150, 8, 12, 20)
     }
 
     private val cueLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 7f
         strokeCap = Paint.Cap.ROUND
-        color = Color.argb(245, 56, 189, 248) // Bright Cyan
+        color = Color.argb(240, 56, 189, 248) // Bright Cyan (distinct from Plato white line)
+    }
+
+    private val lockedLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = Color.argb(255, 34, 197, 94) // Neon Emerald when Plato's white line matches
+    }
+
+    private val detectedRayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = Color.argb(155, 251, 146, 60)
+        pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f)
     }
 
     private val epicLegPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 6f
         strokeCap = Paint.Cap.ROUND
         color = Color.argb(240, 168, 85, 247) // Distinct Violet for multi-cushion Epic legs
-        pathEffect = DashPathEffect(floatArrayOf(18f, 10f), 0f)
+        pathEffect = DashPathEffect(floatArrayOf(16f, 9f), 0f)
     }
 
     private val extendedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 3.5f
         strokeCap = Paint.Cap.ROUND
-        color = Color.argb(150, 56, 189, 248)
-        pathEffect = DashPathEffect(floatArrayOf(12f, 12f), 0f)
+        color = Color.argb(135, 56, 189, 248)
+        pathEffect = DashPathEffect(floatArrayOf(10f, 10f), 0f)
     }
 
     private val targetLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 6.5f
         strokeCap = Paint.Cap.ROUND
-        color = Color.argb(245, 250, 204, 21) // Bright Gold
+        color = Color.argb(240, 250, 204, 21) // Bright Gold
     }
 
     private val bankReboundPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 6.5f
         strokeCap = Paint.Cap.ROUND
-        color = Color.argb(245, 34, 197, 94) // Emerald dashed post-rail bank path
-        pathEffect = DashPathEffect(floatArrayOf(18f, 10f), 0f)
+        color = Color.argb(240, 34, 197, 94) // Emerald dashed post-rail bank path
+        pathEffect = DashPathEffect(floatArrayOf(16f, 9f), 0f)
+    }
+
+    private val ringHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        color = Color.argb(165, 8, 12, 20)
     }
 
     private val ghostPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 3.2f
-        color = Color.argb(245, 255, 255, 255)
-        pathEffect = DashPathEffect(floatArrayOf(10f, 7f), 0f)
+        color = Color.argb(250, 56, 189, 248) // Hollow ring matching Plato's exact ball-radius circle
     }
 
     private val ghostDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.argb(245, 255, 255, 255)
+        color = Color.argb(240, 255, 255, 255)
     }
 
-    private val bounceDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.FILL
-        color = Color.argb(250, 251, 113, 133) // Coral
-    }
-
-    private val bounceStrokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val bounceRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 3f
-        color = Color.WHITE
+        color = Color.argb(250, 251, 113, 133) // Coral hollow circle matching Plato cushion circle size
     }
 
     private val selectedBallPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 6f
+        strokeWidth = 4.5f
         color = Color.argb(250, 250, 204, 21)
     }
 
     private val activePocketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 6.5f
-        color = Color.argb(245, 34, 197, 94) // Emerald
+        strokeWidth = 5.0f
+        color = Color.argb(240, 34, 197, 94) // Emerald
     }
 
     private val suggestedPocketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 5f
-        color = Color.argb(235, 251, 146, 60) // Amber dashed suggestion
-        pathEffect = DashPathEffect(floatArrayOf(12f, 8f), 0f)
+        strokeWidth = 4.0f
+        color = Color.argb(230, 251, 146, 60) // Amber dashed suggestion
+        pathEffect = DashPathEffect(floatArrayOf(10f, 7f), 0f)
     }
 
     private val idlePocketPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2.5f
+        strokeWidth = 2.2f
         color = Color.argb(95, 255, 255, 255)
     }
 
     private val labelTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
-        textSize = 24f
+        textSize = 20f
         textAlign = Paint.Align.CENTER
         isFakeBoldText = true
     }
 
     private val badgeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.argb(190, 11, 27, 24)
+        color = Color.argb(185, 11, 18, 28)
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -168,12 +186,29 @@ class GuidelineOverlayView(context: Context) : View(context) {
         canvas.save()
         canvas.translate(-screenLoc[0].toFloat(), -screenLoc[1].toFloat())
 
+        // Plato-matched exact stroke widths scaled 1:1 with detected inner table width
+        val ballRadPx = bounds.ballRadiusPx()
+        val lineWidthPx = (bounds.widthPx * TableGeometry.PLATO_GUIDE_LINE_WIDTH_RATIO).coerceAtLeast(2.0f)
+        val borderWidthPx = (bounds.widthPx * TableGeometry.PLATO_GUIDE_LINE_BORDER_RATIO).coerceAtLeast(4.0f)
+        val ringStrokePx = (bounds.widthPx * TableGeometry.PLATO_GHOST_RING_STROKE_RATIO).coerceAtLeast(1.6f)
+
+        cueLinePaint.strokeWidth = lineWidthPx
+        lockedLinePaint.strokeWidth = lineWidthPx * 1.1f
+        cueBorderPaint.strokeWidth = borderWidthPx
+        detectedRayPaint.strokeWidth = (lineWidthPx * 0.85f).coerceAtLeast(1.6f)
+        epicLegPaint.strokeWidth = lineWidthPx
+        extendedPaint.strokeWidth = (lineWidthPx * 0.72f).coerceAtLeast(1.4f)
+        targetLinePaint.strokeWidth = lineWidthPx * 1.05f
+        bankReboundPaint.strokeWidth = lineWidthPx * 1.05f
+        ghostPaint.strokeWidth = ringStrokePx
+        bounceRingPaint.strokeWidth = ringStrokePx
+        ringHaloPaint.strokeWidth = ringStrokePx * 1.95f
+
         // 1. Subtle detected inner-nose table rectangle
-        tableFramePaint.alpha = (alphaScale * 0.55f).toInt()
+        tableFramePaint.alpha = (alphaScale * 0.45f).toInt()
         rectF.set(bounds.leftPx, bounds.topPx, bounds.rightPx, bounds.bottomPx)
         canvas.drawRect(rectF, tableFramePaint)
 
-        val ballRadPx = bounds.ballRadiusPx()
         val sol = solution
 
         // 2. Pocket capture rings
@@ -181,40 +216,43 @@ class GuidelineOverlayView(context: Context) : View(context) {
             val suggested = (sol as? ShotSolution.Impossible)?.suggestedPocket
             for (pocket in PocketId.ALL) {
                 val pt = bounds.tableToScreen(pocket.center)
-                val r = pocket.captureRadius * bounds.widthPx * 1.15f
+                val r = pocket.captureRadius * bounds.widthPx * 1.12f
                 val paint = when {
                     pocket == requestedPocket -> activePocketPaint.apply { alpha = alphaScale }
                     pocket == suggested -> suggestedPocketPaint.apply { alpha = alphaScale }
-                    else -> idlePocketPaint.apply { alpha = (alphaScale * 0.45f).toInt() }
+                    else -> idlePocketPaint.apply { alpha = (alphaScale * 0.42f).toInt() }
                 }
                 canvas.drawCircle(pt.x, pt.y, r, paint)
             }
         }
 
-        // 3. Ball markers & IDs (outlined text instead of dark disc so auto-polls stay clean)
+        // 3. Ball markers & IDs (crisp outlined text, thin rings around balls)
+        val isLocked = alignmentResult?.status == AlignmentStatus.LOCKED
         for (ball in detectedBalls) {
             val pt = bounds.tableToScreen(ball.position)
             when {
                 ball.id == selectedTargetBallId && ball.id != 0 -> {
                     selectedBallPaint.alpha = alphaScale
-                    canvas.drawCircle(pt.x, pt.y, ballRadPx * 1.50f, selectedBallPaint)
+                    canvas.drawCircle(pt.x, pt.y, ballRadPx * 1.42f, selectedBallPaint)
                 }
                 ball.id == 0 -> {
-                    cueLinePaint.alpha = (alphaScale * 0.72f).toInt()
-                    cueLinePaint.strokeWidth = 3.2f
-                    canvas.drawCircle(pt.x, pt.y, ballRadPx * 1.25f, cueLinePaint)
-                    cueLinePaint.strokeWidth = 7f
+                    val cueRingPaint = if (isLocked) lockedLinePaint else cueLinePaint
+                    cueRingPaint.alpha = (alphaScale * (if (isLocked) 0.95f else 0.72f)).toInt()
+                    cueRingPaint.strokeWidth = ringStrokePx * (if (isLocked) 1.5f else 1.0f)
+                    canvas.drawCircle(pt.x, pt.y, ballRadPx * (if (isLocked) 1.38f else 1.22f), cueRingPaint)
+                    cueLinePaint.strokeWidth = lineWidthPx
+                    lockedLinePaint.strokeWidth = lineWidthPx * 1.1f
                 }
                 selectedTargetBallId == null -> {
                     idlePocketPaint.alpha = (alphaScale * 0.85f).toInt()
-                    canvas.drawCircle(pt.x, pt.y, ballRadPx * 1.28f, idlePocketPaint)
+                    canvas.drawCircle(pt.x, pt.y, ballRadPx * 1.24f, idlePocketPaint)
                 }
             }
             if (showBallIds && ball.id != 0) {
-                val textY = pt.y - ballRadPx * 1.38f
-                labelTextPaint.textSize = 21f
+                val textY = pt.y - ballRadPx * 1.35f
+                labelTextPaint.textSize = 20f
                 labelTextPaint.style = Paint.Style.STROKE
-                labelTextPaint.strokeWidth = 4.5f
+                labelTextPaint.strokeWidth = 4.2f
                 labelTextPaint.color = Color.argb((alphaScale * 0.9f).toInt(), 8, 12, 20)
                 canvas.drawText(ball.id.toString(), pt.x, textY, labelTextPaint)
                 labelTextPaint.style = Paint.Style.FILL
@@ -227,7 +265,6 @@ class GuidelineOverlayView(context: Context) : View(context) {
         if (sol is ShotSolution.Valid) {
             drawValidSolution(canvas, bounds, sol, ballRadPx, alphaScale)
         } else if (sol is ShotSolution.Impossible && sol.suggestedSolution != null) {
-            // Subtle preview of full suggested alternative without overriding user's requested pocket
             val alt = sol.suggestedSolution
             suggestedPocketPaint.alpha = (alphaScale * 0.62f).toInt()
             for ((a, b) in alt.cueSegments) {
@@ -254,6 +291,9 @@ class GuidelineOverlayView(context: Context) : View(context) {
         ballRadPx: Float,
         alphaScale: Int
     ) {
+        val align = alignmentResult
+        val isLocked = align?.status == AlignmentStatus.LOCKED
+
         // Extended aiming line (drawn behind primary paths)
         if (extendedGuidelines) {
             val extOrigin = if (sol.shotType == ShotType.EPIC || sol.shotType == ShotType.KICK) {
@@ -263,20 +303,36 @@ class GuidelineOverlayView(context: Context) : View(context) {
             }
             val pExtA = bounds.tableToScreen(extOrigin)
             val pExtB = bounds.tableToScreen(sol.extendedAimEnd)
-            extendedPaint.alpha = (alphaScale * 0.65f).toInt()
+            extendedPaint.alpha = (alphaScale * 0.60f).toInt()
             canvas.drawLine(pExtA.x, pExtA.y, pExtB.x, pExtB.y, extendedPaint)
         }
 
-        // Cue segments
+        // Trial alignment overlay: subtle dashed amber/coral line showing Plato's detected white ray
+        if (align != null && !isLocked) {
+            val pCue = bounds.tableToScreen(sol.cueStart)
+            val pDet = bounds.tableToScreen(align.detectedRayEndTable)
+            detectedRayPaint.color = if (align.status == AlignmentStatus.CLOSE) {
+                Color.argb((alphaScale * 0.72f).toInt(), 251, 191, 36)
+            } else {
+                Color.argb((alphaScale * 0.72f).toInt(), 251, 113, 133)
+            }
+            canvas.drawLine(pCue.x, pCue.y, pDet.x, pDet.y, detectedRayPaint)
+        }
+
+        // Cue segments — exact Plato white-line thickness with thin dark border for crisp alignment
+        val activeCuePaint = if (isLocked) lockedLinePaint else cueLinePaint
         sol.cueSegments.forEachIndexed { idx, (a, b) ->
             val pa = bounds.tableToScreen(a)
             val pb = bounds.tableToScreen(b)
-            val paint = if (sol.shotType == ShotType.EPIC && idx > 0) {
-                epicLegPaint.apply { alpha = alphaScale }
+            if (sol.shotType == ShotType.EPIC && idx > 0) {
+                epicLegPaint.alpha = alphaScale
+                canvas.drawLine(pa.x, pa.y, pb.x, pb.y, epicLegPaint)
             } else {
-                cueLinePaint.apply { alpha = alphaScale }
+                cueBorderPaint.alpha = (alphaScale * 0.55f).toInt()
+                canvas.drawLine(pa.x, pa.y, pb.x, pb.y, cueBorderPaint)
+                activeCuePaint.alpha = alphaScale
+                canvas.drawLine(pa.x, pa.y, pb.x, pb.y, activeCuePaint)
             }
-            canvas.drawLine(pa.x, pa.y, pb.x, pb.y, paint)
         }
 
         // Target segments
@@ -288,33 +344,53 @@ class GuidelineOverlayView(context: Context) : View(context) {
             } else {
                 targetLinePaint.apply { alpha = alphaScale }
             }
+            cueBorderPaint.alpha = (alphaScale * 0.45f).toInt()
+            canvas.drawLine(pa.x, pa.y, pb.x, pb.y, cueBorderPaint)
             canvas.drawLine(pa.x, pa.y, pb.x, pb.y, paint)
         }
 
-        // Ghost ball impact circle
+        // Hollow ghost ball circle — exact Plato size (1.00 * BALL_RADIUS)
         val ghostPt = bounds.tableToScreen(sol.ghostBall)
-        ghostPaint.alpha = alphaScale
-        ghostDotPaint.alpha = alphaScale
+        ringHaloPaint.alpha = (alphaScale * 0.65f).toInt()
+        ghostPaint.color = if (isLocked && sol.shotType != ShotType.KICK && sol.shotType != ShotType.EPIC) {
+            Color.argb(alphaScale, 34, 197, 94)
+        } else {
+            Color.argb(alphaScale, 56, 189, 248)
+        }
+        canvas.drawCircle(ghostPt.x, ghostPt.y, ballRadPx, ringHaloPaint)
         canvas.drawCircle(ghostPt.x, ghostPt.y, ballRadPx, ghostPaint)
-        canvas.drawCircle(ghostPt.x, ghostPt.y, 4.5f, ghostDotPaint)
+        ghostDotPaint.alpha = (alphaScale * 0.85f).toInt()
+        canvas.drawCircle(ghostPt.x, ghostPt.y, (ballRadPx * 0.16f).coerceAtLeast(2.0f), ghostDotPaint)
 
-        // Cushion contact markers (C1/C2/C3 for Kick/Epic, B1 for Bank)
+        // Hollow cushion contact circles — exact Plato cushion circle size (1.00 * BALL_RADIUS)!
         val prefix = if (sol.shotType == ShotType.BANK) "B" else "C"
         sol.cushionContacts.forEachIndexed { idx, contact ->
             val pt = bounds.tableToScreen(contact.point)
-            bounceDotPaint.alpha = alphaScale
-            bounceStrokePaint.alpha = alphaScale
-            canvas.drawCircle(pt.x, pt.y, 12f, bounceDotPaint)
-            canvas.drawCircle(pt.x, pt.y, 12f, bounceStrokePaint)
+            val isFirstLocked = isLocked && idx == 0 && (sol.shotType == ShotType.KICK || sol.shotType == ShotType.EPIC)
+            ringHaloPaint.alpha = (alphaScale * 0.72f).toInt()
+            bounceRingPaint.color = if (isFirstLocked) {
+                Color.argb(alphaScale, 34, 197, 94)
+            } else {
+                Color.argb(alphaScale, 251, 113, 133)
+            }
+            canvas.drawCircle(pt.x, pt.y, ballRadPx, ringHaloPaint)
+            canvas.drawCircle(pt.x, pt.y, ballRadPx, bounceRingPaint)
+            // Tiny center tick dot so exact center aligns cleanly over Plato's cushion circle center
+            ghostDotPaint.alpha = (alphaScale * 0.8f).toInt()
+            canvas.drawCircle(pt.x, pt.y, (ballRadPx * 0.14f).coerceAtLeast(1.8f), ghostDotPaint)
 
+            // Offset badge inward from cushion rail so the circle itself stays 100% visible
+            val inward = contact.edge.inwardNormal
+            val labelX = pt.x + inward.x * (ballRadPx * 2.15f + 16f)
+            val labelY = pt.y + inward.y * (ballRadPx * 2.15f + 12f)
             val label = "$prefix${idx + 1}"
-            badgeBgPaint.alpha = alphaScale
-            canvas.drawRoundRect(pt.x - 22f, pt.y - 42f, pt.x + 22f, pt.y - 16f, 8f, 8f, badgeBgPaint)
+            badgeBgPaint.alpha = (alphaScale * 0.82f).toInt()
+            canvas.drawRoundRect(labelX - 18f, labelY - 12f, labelX + 18f, labelY + 10f, 6f, 6f, badgeBgPaint)
             labelTextPaint.alpha = alphaScale
-            labelTextPaint.textSize = 18f
-            canvas.drawText(label, pt.x, pt.y - 23f, labelTextPaint)
+            labelTextPaint.style = Paint.Style.FILL
+            labelTextPaint.color = Color.WHITE
+            labelTextPaint.textSize = 16f
+            canvas.drawText(label, labelX, labelY + 5f, labelTextPaint)
         }
     }
-
-    private fun Vec2.toScreen(bounds: TableScreenBounds): Vec2 = bounds.tableToScreen(this)
 }

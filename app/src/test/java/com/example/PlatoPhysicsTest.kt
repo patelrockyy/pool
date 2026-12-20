@@ -383,4 +383,110 @@ class PlatoPhysicsTest {
         assertNotNull("Yellow striped 9-ball (id=9) must be detected", nine)
         assertTrue("Cue ball should be lower on table (larger y) than 9-ball", cue!!.position.y > nine!!.position.y)
     }
+
+    @Test
+    fun `target ball radius blocks shots that clip cushions or side pocket jaws`() {
+        // Side pocket skim nearly parallel to right rail -> clips jaw
+        val railSkim = Vec2(0.95f, 1.40f)
+        assertTrue(
+            "Nearly parallel skim into MR side pocket must be rejected",
+            !TableGeometry.isTargetPathClearOfWallsAndJaws(railSkim, PocketId.MIDDLE_RIGHT)
+        )
+
+        // Open center shot straight into MR side pocket -> clear
+        val cleanSide = Vec2(0.50f, 0.994f)
+        assertTrue(
+            "Straight center shot into MR side pocket must be allowed",
+            TableGeometry.isTargetPathClearOfWallsAndJaws(cleanSide, PocketId.MIDDLE_RIGHT)
+        )
+
+        // Corner shot starting buried inside right rail -> clips wall before corner mouth
+        val deepRailCorner = Vec2(0.985f, 1.20f)
+        assertTrue(
+            "Target ball buried inside rail wall before TR corner mouth must be rejected",
+            !TableGeometry.isTargetPathClearOfWallsAndJaws(deepRailCorner, PocketId.TOP_RIGHT)
+        )
+
+        // Clean angled corner shot from center table -> allowed
+        val cleanCorner = Vec2(0.65f, 0.50f)
+        assertTrue(
+            "Clean angled shot into TR corner pocket must be allowed",
+            TableGeometry.isTargetPathClearOfWallsAndJaws(cleanCorner, PocketId.TOP_RIGHT)
+        )
+
+        // pocketAimTarget must never throw IllegalArgumentException on any corner pocket
+        for (p in PocketId.ALL) {
+            val aim = TableGeometry.pocketAimTarget(Vec2(0.96f, 1.20f), p)
+            assertTrue("Aim target x finite", aim.x.isFinite())
+            assertTrue("Aim target y finite", aim.y.isFinite())
+        }
+    }
+
+    @Test
+    fun `aim line detector locks onto white Plato line and ignores brown stick and cyan overlay`() {
+        val w = 360
+        val h = 760
+        val bg = ColorMath.packArgb(255, 28, 24, 34)
+        val felt = ColorMath.packArgb(255, 62, 152, 68)
+        val white = ColorMath.packArgb(255, 242, 246, 238)
+        val brownStick = ColorMath.packArgb(255, 185, 128, 72)
+        val cyanOverlay = ColorMath.packArgb(255, 56, 189, 248)
+        val px = IntArray(w * h) { bg }
+
+        // Felt 240 x 476 inner playfield at (60..300, 140..616)
+        for (y in 140 until 616) {
+            for (x in 60 until 300) {
+                px[y * w + x] = felt
+            }
+        }
+        val bounds = TableScreenBounds(60f, 140f, 300f, 616f, w, h)
+        val cuePx = Vec2(160f, 440f)
+        val aimRad = Math.toRadians(-30.0)
+        val dx = kotlin.math.cos(aimRad).toFloat()
+        val dy = kotlin.math.sin(aimRad).toFloat()
+
+        // Draw Plato white aiming line at -30°
+        for (d in 8..130) {
+            val x = (cuePx.x + dx * d).toInt()
+            val y = (cuePx.y + dy * d).toInt()
+            if (x in 61..299 && y in 141..615) {
+                px[y * w + x] = white
+                px[y * w + (x + 1).coerceAtMost(299)] = white
+            }
+        }
+        // Draw brown wooden cue stick behind cue ball (+150°)
+        for (d in 8..90) {
+            val x = (cuePx.x - dx * d).toInt()
+            val y = (cuePx.y - dy * d).toInt()
+            if (x in 61..299 && y in 141..615) {
+                px[y * w + x] = brownStick
+            }
+        }
+        // Draw our cyan overlay line at a DIFFERENT angle (-60°) to verify detector ignores it
+        val cdx = kotlin.math.cos(Math.toRadians(-60.0)).toFloat()
+        val cdy = kotlin.math.sin(Math.toRadians(-60.0)).toFloat()
+        for (d in 8..120) {
+            val x = (cuePx.x + cdx * d).toInt()
+            val y = (cuePx.y + cdy * d).toInt()
+            if (x in 61..299 && y in 141..615) {
+                px[y * w + x] = cyanOverlay
+                px[y * w + (x + 1).coerceAtMost(299)] = cyanOverlay
+            }
+        }
+
+        val frame = PixelFrame(w, h, px)
+        val cueTable = bounds.screenToTable(cuePx.x, cuePx.y)
+        val targetLockedTable = bounds.screenToTable(cuePx.x + dx * 120f, cuePx.y + dy * 120f)
+        val detector = com.example.vision.PlatoAimLineDetector()
+
+        val locked = detector.detectAndCompare(frame, bounds, cueTable, targetLockedTable)
+        assertNotNull("White aiming line must be detected", locked)
+        assertEquals("Detected angle should be within 0.6° of -30°", -30f, locked!!.detectedAngleDeg, 0.6f)
+        assertEquals(com.example.vision.AlignmentStatus.LOCKED, locked.status)
+
+        val targetOffTable = bounds.screenToTable(cuePx.x + cdx * 120f, cuePx.y + cdy * 120f)
+        val off = detector.detectAndCompare(frame, bounds, cueTable, targetOffTable)
+        assertNotNull("Off-angle comparison should still return result", off)
+        assertEquals(com.example.vision.AlignmentStatus.OFF, off!!.status)
+    }
 }
