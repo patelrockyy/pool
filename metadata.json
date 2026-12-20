@@ -1,0 +1,6 @@
+{
+  "name": "Plato Pool Helper",
+  "description": "Live aiming guideline overlay and calibrated physics assistant for Plato Pool supporting Normal, Kick, Bank, and 3-cushion Epic shots.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

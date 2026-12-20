@@ -1,0 +1,19 @@
+<resources>
+    <string name="app_name">Plato Pool Helper</string>
+    <string name="notification_channel_name">Live Overlay Assistant</string>
+    <string name="notification_channel_desc">Keeps live Plato Pool screen analysis and guidelines active</string>
+    <string name="notification_title">Plato Pool Helper active</string>
+    <string name="notification_text">Tap AIM puck to scan table • Long-press for panel</string>
+    <string name="action_stop_helper">Stop</string>
+    <string name="action_scan_table">Scan</string>
+    <string name="action_show_panel">Panel</string>
+    <string name="permission_overlay_title">Display over other apps</string>
+    <string name="permission_overlay_desc">Required to draw aiming guidelines and the draggable control panel directly over Plato Pool.</string>
+    <string name="permission_notifications_title">Notifications</string>
+    <string name="permission_notifications_desc">Required on Android 13+ to run the foreground live capture service reliably.</string>
+    <string name="permission_capture_title">Screen capture</string>
+    <string name="permission_capture_desc">Uses local MediaProjection frames strictly on-device to detect the table, pockets, and balls.</string>
+    <string name="status_ready">Ready to start</string>
+    <string name="status_running">Live overlay running</string>
+    <string name="status_impossible">IMPOSSIBLE</string>
+</resources>
