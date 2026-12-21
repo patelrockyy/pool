@@ -597,4 +597,33 @@ class PlatoPhysicsTest {
         )
         assertEquals(MotionPhase.IN_PROGRESS, tracker.evaluate(f3))
     }
+
+    @Test
+    fun `bottom-rail yellow ball solves both direct Normal and right-rail Kick shots into BL`() {
+        val cue = DetectedBall(0, Vec2(0.529f, 1.012f), group = BallGroup.CUE)
+        val yellow = DetectedBall(1, Vec2(0.254f, 1.940f), group = BallGroup.SOLID)
+        val orange = DetectedBall(3, Vec2(0.839f, 1.151f), group = BallGroup.SOLID)
+        val blue = DetectedBall(2, Vec2(0.576f, 1.880f), group = BallGroup.SOLID)
+        val all = listOf(cue, yellow, orange, blue)
+
+        val normal = solver.solve(cue, yellow, all, PocketId.BOTTOM_LEFT, ShotType.NORMAL, SpinPreset.SPIN_NONE)
+        assertTrue("Direct rail-cut shot into BL must be valid, got $normal", normal is ShotSolution.Valid)
+        val nVal = normal as ShotSolution.Valid
+        assertTrue("Target path should route cleanly through mouth aim point (${nVal.targetSegments})", nVal.targetSegments.size == 2)
+
+        val kick = solver.solve(cue, yellow, all, PocketId.BOTTOM_LEFT, ShotType.KICK, SpinPreset.SPIN_NONE)
+        assertTrue("Right-rail kick shot into BL must be valid, got $kick", kick is ShotSolution.Valid)
+        val kVal = kick as ShotSolution.Valid
+        assertEquals("Kick shot should use 1 cushion", 1, kVal.cushionContacts.size)
+        assertEquals("Kick shot should bounce off RIGHT rail", CushionEdge.RIGHT, kVal.cushionContacts.first().edge)
+        assertTrue(
+            "RIGHT rail hit (${kVal.cushionContacts.first().point.y}) should land in lower-right zone",
+            kVal.cushionContacts.first().point.y in 1.30f..1.58f
+        )
+
+        // Also verify a ball literally frozen on the bottom rail still solves cleanly into BL
+        val frozenYellow = DetectedBall(1, Vec2(0.254f, TableGeometry.HEIGHT - TableGeometry.BALL_RADIUS), group = BallGroup.SOLID)
+        val frozenNormal = solver.solve(cue, frozenYellow, listOf(cue, frozenYellow, orange, blue), PocketId.BOTTOM_LEFT, ShotType.NORMAL, SpinPreset.SPIN_NONE)
+        assertTrue("Frozen bottom-rail cut into BL must be valid, got $frozenNormal", frozenNormal is ShotSolution.Valid)
+    }
 }

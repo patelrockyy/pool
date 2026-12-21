@@ -169,7 +169,7 @@ class ShotSolver(
         val dot = cgDir.dot(tpDir)
         if (dot <= MIN_CUT_DOT) return null
 
-        if (!TableGeometry.isTargetPathClearOfWallsAndJaws(target.position, pocket, target.radius)) return null
+        if (!TableGeometry.isTargetPathClearOfWallsAndJaws(target.position, pocket, target.radius, aimTarget)) return null
         if (isPathBlocked(cue.position, ghost, obstacles, minDist)) return null
         if (isPathBlocked(target.position, aimTarget, obstacles, minDist)) return null
         // Target ball self-obstruction check on cue-to-ghost segment
@@ -178,6 +178,11 @@ class ShotSolver(
         val cutDeg = cutAngleDeg(dot)
         val totalDist = cue.position.distanceTo(ghost) + target.position.distanceTo(pocket.center)
         val extEnd = TableGeometry.clipRayToPlayfield(ghost, cgDir, radius = cue.radius)
+        val targetSegs = if (aimTarget != pocket.center) {
+            listOf(target.position to aimTarget, aimTarget to pocket.center)
+        } else {
+            listOf(target.position to pocket.center)
+        }
 
         return ShotSolution.Valid(
             requestedPocket = pocket,
@@ -188,7 +193,7 @@ class ShotSolver(
             ghostBall = ghost,
             cueSegments = listOf(cue.position to ghost),
             extendedAimEnd = extEnd,
-            targetSegments = listOf(target.position to pocket.center),
+            targetSegments = targetSegs,
             cushionContacts = emptyList(),
             cutAngleDeg = cutDeg,
             totalDistance = totalDist,
@@ -208,7 +213,7 @@ class ShotSolver(
         val tpDir = (aimTarget - target.position).normalized()
         val ghost = target.position - tpDir * minDist
         if (!isInsidePlayable(ghost, cue.radius)) return null
-        if (!TableGeometry.isTargetPathClearOfWallsAndJaws(target.position, pocket, target.radius)) return null
+        if (!TableGeometry.isTargetPathClearOfWallsAndJaws(target.position, pocket, target.radius, aimTarget)) return null
         if (isPathBlocked(target.position, aimTarget, obstacles, minDist)) return null
 
         var best: ShotSolution.Valid? = null
@@ -246,6 +251,11 @@ class ShotSolver(
                 bestScore = score
                 val firstDir = (contact.point - cue.position).normalized()
                 val extEnd = TableGeometry.clipRayToPlayfield(contact.point, firstDir, minLen = 0.04f, maxLen = 0.45f, radius = cue.radius)
+                val targetSegs = if (aimTarget != pocket.center) {
+                    listOf(target.position to aimTarget, aimTarget to pocket.center)
+                } else {
+                    listOf(target.position to pocket.center)
+                }
                 best = ShotSolution.Valid(
                     requestedPocket = pocket,
                     shotType = ShotType.KICK,
@@ -255,7 +265,7 @@ class ShotSolver(
                     ghostBall = ghost,
                     cueSegments = listOf(cue.position to contact.point, contact.point to ghost),
                     extendedAimEnd = extEnd,
-                    targetSegments = listOf(target.position to pocket.center),
+                    targetSegments = targetSegs,
                     cushionContacts = listOf(contact),
                     cutAngleDeg = cutDeg,
                     totalDistance = totalDist,
@@ -302,8 +312,9 @@ class ShotSolver(
             if (isPathBlocked(cue.position, ghost, obstacles, minDist)) continue
             if (isSingleBallBlocking(cue.position, ghost, target.position, minDist * 0.91f)) continue
             if (isPathBlocked(target.position, contact.point, obstacles, minDist)) continue
-            if (!TableGeometry.isTargetPathClearOfWallsAndJaws(contact.point, pocket, target.radius)) continue
-            if (isPathBlocked(contact.point, pocket.center, obstacles, minDist)) continue
+            val bankAim = TableGeometry.pocketAimTarget(contact.point, pocket, target.radius)
+            if (!TableGeometry.isTargetPathClearOfWallsAndJaws(contact.point, pocket, target.radius, bankAim)) continue
+            if (isPathBlocked(contact.point, bankAim, obstacles, minDist)) continue
 
             val cutDeg = cutAngleDeg(dot)
             val totalDist = cue.position.distanceTo(ghost) +
@@ -352,7 +363,7 @@ class ShotSolver(
         val tpDir = (aimTarget - target.position).normalized()
         val ghost = target.position - tpDir * minDist
         if (!isInsidePlayable(ghost, cue.radius)) return null
-        if (!TableGeometry.isTargetPathClearOfWallsAndJaws(target.position, pocket, target.radius)) return null
+        if (!TableGeometry.isTargetPathClearOfWallsAndJaws(target.position, pocket, target.radius, aimTarget)) return null
         if (isPathBlocked(target.position, aimTarget, obstacles, minDist)) return null
 
         var best: ShotSolution.Valid? = null
@@ -411,6 +422,11 @@ class ShotSolver(
                 bestScore = score
                 val firstDir = (p1 - p0).normalized()
                 val extEnd = TableGeometry.clipRayToPlayfield(p0, firstDir, minLen = 0.06f, maxLen = 0.60f, radius = r)
+                val targetSegs = if (aimTarget != pocket.center) {
+                    listOf(target.position to aimTarget, aimTarget to pocket.center)
+                } else {
+                    listOf(target.position to pocket.center)
+                }
                 best = ShotSolution.Valid(
                     requestedPocket = pocket,
                     shotType = ShotType.EPIC,
@@ -420,7 +436,7 @@ class ShotSolver(
                     ghostBall = ghost,
                     cueSegments = segs,
                     extendedAimEnd = extEnd,
-                    targetSegments = listOf(target.position to pocket.center),
+                    targetSegments = targetSegs,
                     cushionContacts = contacts,
                     cutAngleDeg = cutDeg,
                     totalDistance = totalDist,
