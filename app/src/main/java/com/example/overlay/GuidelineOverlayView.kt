@@ -319,16 +319,30 @@ class GuidelineOverlayView(context: Context) : View(context) {
             canvas.drawLine(pCue.x, pCue.y, pDet.x, pDet.y, detectedRayPaint)
         }
 
-        // Cue segments — exact Plato white-line thickness with thin dark border for crisp alignment
+        // Cue segments — first leg from cue ball is intentionally THINNER than Plato's white aiming line
+        // with a super subtle halo so both edges of Plato's white line stay visible around our centerline.
         val activeCuePaint = if (isLocked) lockedLinePaint else cueLinePaint
+        val cueCenterWidthPx = (bounds.widthPx * TableGeometry.PLATO_CUE_CENTERLINE_RATIO).coerceAtLeast(1.4f)
+        val cueCenterBorderPx = (bounds.widthPx * TableGeometry.PLATO_CUE_BORDER_RATIO).coerceAtLeast(2.4f)
         sol.cueSegments.forEachIndexed { idx, (a, b) ->
             val pa = bounds.tableToScreen(a)
             val pb = bounds.tableToScreen(b)
             if (sol.shotType == ShotType.EPIC && idx > 0) {
                 epicLegPaint.alpha = alphaScale
                 canvas.drawLine(pa.x, pa.y, pb.x, pb.y, epicLegPaint)
+            } else if (idx == 0) {
+                val prevBorder = cueBorderPaint.strokeWidth
+                val prevCue = activeCuePaint.strokeWidth
+                cueBorderPaint.strokeWidth = cueCenterBorderPx
+                cueBorderPaint.alpha = (alphaScale * 0.28f).toInt()
+                canvas.drawLine(pa.x, pa.y, pb.x, pb.y, cueBorderPaint)
+                activeCuePaint.strokeWidth = cueCenterWidthPx
+                activeCuePaint.alpha = alphaScale
+                canvas.drawLine(pa.x, pa.y, pb.x, pb.y, activeCuePaint)
+                cueBorderPaint.strokeWidth = prevBorder
+                activeCuePaint.strokeWidth = prevCue
             } else {
-                cueBorderPaint.alpha = (alphaScale * 0.55f).toInt()
+                cueBorderPaint.alpha = (alphaScale * 0.50f).toInt()
                 canvas.drawLine(pa.x, pa.y, pb.x, pb.y, cueBorderPaint)
                 activeCuePaint.alpha = alphaScale
                 canvas.drawLine(pa.x, pa.y, pb.x, pb.y, activeCuePaint)

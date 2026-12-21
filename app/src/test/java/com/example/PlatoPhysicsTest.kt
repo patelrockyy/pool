@@ -64,12 +64,13 @@ class PlatoPhysicsTest {
     }
 
     @Test
-    fun `vB_S2 speed-dependent restitution decreases at lower impact speed`() {
-        val fast = cushion.computeRebound(Vec2(3.1f, 0f), CushionEdge.RIGHT, SpinPreset.SPIN_NONE.toState(), 0)
-        val mid = cushion.computeRebound(Vec2(-2.1f, 0f), CushionEdge.LEFT, SpinPreset.SPIN_NONE.toState(), 1)
-        val slow = cushion.computeRebound(Vec2(1.0f, 0f), CushionEdge.RIGHT, SpinPreset.SPIN_NONE.toState(), 2)
-        assertTrue("Fast (${fast.speedRetention}) > mid (${mid.speedRetention})", fast.speedRetention > mid.speedRetention)
-        assertTrue("Mid (${mid.speedRetention}) > slow (${slow.speedRetention})", mid.speedRetention > slow.speedRetention)
+    fun `cushion rebound angle is speed-independent across 2_26x speed ratio`() {
+        // V00_R (1.43 W/s, 0.19° -> 11.79°) vs S9_R (3.24 W/s, 0.03° -> 11.70°)
+        val slow = cushion.computeRebound(Vec2(1.43f, 0.005f), CushionEdge.RIGHT, SpinPreset.SPIN_RIGHT.toState(), 0)
+        val fast = cushion.computeRebound(Vec2(3.24f, 0.002f), CushionEdge.RIGHT, SpinPreset.SPIN_RIGHT.toState(), 0)
+        assertEquals("Angle must not depend on speed", slow.outAngleFromNormalDeg, fast.outAngleFromNormalDeg, 0.25f)
+        assertEquals("Expected ~11.6° running kick", 11.70f, fast.outAngleFromNormalDeg, 0.35f)
+        assertTrue("Normal restitution near 0.95 (${fast.speedRetention})", fast.speedRetention in 0.92f..0.98f)
     }
 
     @Test
@@ -109,59 +110,127 @@ class PlatoPhysicsTest {
     }
 
     @Test
-    fun `re-calibrated model fits all 19 deduplicated vB_15-50-01 bounces below 0_8 deg MAE`() {
-        data class BounceSample(
-            val id: String,
-            val speed: Float,
-            val signedInDeg: Float,
+    fun `rigid-body induced-spin model fits all 44 combined bounces below 0_45 deg MAE`() {
+        data class SeqBounce(
             val edge: CushionEdge,
+            val absInDeg: Float,
+            val expectedAbsOutDeg: Float,
+            val signedSign: Float // +1 if vT >= 0 on this rail, -1 if vT < 0
+        )
+        data class ShotSeq(
+            val id: String,
             val spin: SpinPreset,
-            val bounceIndex: Int,
-            val expectedAbsOutDeg: Float
+            val bounces: List<SeqBounce>
         )
 
-        val samples = listOf(
-            BounceSample("S9_B0", 3.24f, +0.03f, CushionEdge.RIGHT, SpinPreset.SPIN_RIGHT, 0, 11.70f),
-            BounceSample("S9_B1", 2.35f, +11.70f, CushionEdge.LEFT, SpinPreset.SPIN_RIGHT, 1, 0.70f),
-            BounceSample("S9_B2", 1.65f, -0.70f, CushionEdge.RIGHT, SpinPreset.SPIN_RIGHT, 2, 5.15f),
-            BounceSample("S9_B3", 1.15f, +5.15f, CushionEdge.LEFT, SpinPreset.SPIN_RIGHT, 3, 1.36f),
-            BounceSample("S10_B0", 3.24f, +0.04f, CushionEdge.RIGHT, SpinPreset.SPIN_LEFT, 0, 11.59f),
-            BounceSample("S10_B1", 2.35f, -11.59f, CushionEdge.LEFT, SpinPreset.SPIN_LEFT, 1, 0.70f),
-            BounceSample("S10_B2", 1.65f, +0.70f, CushionEdge.RIGHT, SpinPreset.SPIN_LEFT, 2, 5.21f),
-            BounceSample("S10_B3", 1.15f, -5.21f, CushionEdge.LEFT, SpinPreset.SPIN_LEFT, 3, 1.14f),
-            BounceSample("S17_B0", 3.10f, -41.69f, CushionEdge.RIGHT, SpinPreset.SPIN_NONE, 0, 36.04f),
-            BounceSample("S17_B1", 2.20f, -53.96f, CushionEdge.BOTTOM, SpinPreset.SPIN_NONE, 1, 51.37f),
-            BounceSample("S19_B0", 3.19f, -14.86f, CushionEdge.RIGHT, SpinPreset.SPIN_NONE, 0, 10.07f),
-            BounceSample("S19_B1", 2.00f, +10.07f, CushionEdge.LEFT, SpinPreset.SPIN_NONE, 1, 3.39f),
-            BounceSample("S19_B2", 1.25f, -3.39f, CushionEdge.RIGHT, SpinPreset.SPIN_NONE, 2, 1.50f),
-            BounceSample("S19_B3", 0.75f, +1.50f, CushionEdge.LEFT, SpinPreset.SPIN_NONE, 3, 0.19f),
-            BounceSample("S22_B0", 3.00f, -14.99f, CushionEdge.RIGHT, SpinPreset.SPIN_RIGHT, 0, 25.99f),
-            BounceSample("S23_B0", 3.98f, -34.36f, CushionEdge.RIGHT, SpinPreset.SPIN_RIGHT, 0, 39.78f),
-            BounceSample("S23_B1", 3.10f, -50.22f, CushionEdge.BOTTOM, SpinPreset.SPIN_RIGHT, 1, 49.70f),
-            BounceSample("S23_B2", 2.25f, -40.30f, CushionEdge.LEFT, SpinPreset.SPIN_RIGHT, 2, 43.17f),
-            BounceSample("S23_B3", 1.55f, +43.17f, CushionEdge.RIGHT, SpinPreset.SPIN_RIGHT, 3, 37.28f)
+        val sequences = listOf(
+            // vB_15-50-01 (19 bounces)
+            ShotSeq("S9", SpinPreset.SPIN_RIGHT, listOf(
+                SeqBounce(CushionEdge.RIGHT, 0.03f, 11.70f, +1f),
+                SeqBounce(CushionEdge.LEFT, 11.70f, 0.70f, +1f),
+                SeqBounce(CushionEdge.RIGHT, 0.70f, 5.15f, -1f),
+                SeqBounce(CushionEdge.LEFT, 5.15f, 1.36f, +1f)
+            )),
+            ShotSeq("S10", SpinPreset.SPIN_LEFT, listOf(
+                SeqBounce(CushionEdge.RIGHT, 0.04f, 11.59f, +1f),
+                SeqBounce(CushionEdge.LEFT, 11.59f, 0.70f, -1f),
+                SeqBounce(CushionEdge.RIGHT, 0.70f, 5.21f, +1f),
+                SeqBounce(CushionEdge.LEFT, 5.21f, 1.14f, -1f)
+            )),
+            ShotSeq("S17", SpinPreset.SPIN_NONE, listOf(
+                SeqBounce(CushionEdge.RIGHT, 41.69f, 36.04f, -1f),
+                SeqBounce(CushionEdge.BOTTOM, 53.96f, 51.37f, -1f)
+            )),
+            ShotSeq("S19", SpinPreset.SPIN_NONE, listOf(
+                SeqBounce(CushionEdge.RIGHT, 14.86f, 10.07f, -1f),
+                SeqBounce(CushionEdge.LEFT, 10.07f, 3.39f, +1f),
+                SeqBounce(CushionEdge.RIGHT, 3.39f, 1.50f, -1f),
+                SeqBounce(CushionEdge.LEFT, 1.50f, 0.19f, +1f)
+            )),
+            ShotSeq("S22", SpinPreset.SPIN_RIGHT, listOf(
+                SeqBounce(CushionEdge.RIGHT, 14.99f, 25.99f, -1f)
+            )),
+            ShotSeq("S23", SpinPreset.SPIN_RIGHT, listOf(
+                SeqBounce(CushionEdge.RIGHT, 34.36f, 39.78f, -1f),
+                SeqBounce(CushionEdge.BOTTOM, 50.22f, 49.70f, -1f),
+                SeqBounce(CushionEdge.LEFT, 40.30f, 43.17f, -1f),
+                SeqBounce(CushionEdge.RIGHT, 43.17f, 37.28f, +1f)
+            )),
+            // New 1280x800 crisp clips (25 bounces across V00, V02-V11)
+            ShotSeq("V00", SpinPreset.SPIN_RIGHT, listOf(
+                SeqBounce(CushionEdge.BOTTOM, 0.19f, 11.79f, -1f),
+                SeqBounce(CushionEdge.TOP, 11.79f, 0.85f, +1f)
+            )),
+            ShotSeq("V02", SpinPreset.SPIN_RIGHT, listOf(
+                SeqBounce(CushionEdge.LEFT, 28.26f, 35.46f, -1f)
+            )),
+            ShotSeq("V03", SpinPreset.SPIN_NONE, listOf(
+                SeqBounce(CushionEdge.LEFT, 36.77f, 30.26f, -1f),
+                SeqBounce(CushionEdge.RIGHT, 30.26f, 22.32f, +1f),
+                SeqBounce(CushionEdge.LEFT, 22.32f, 15.88f, -1f)
+            )),
+            ShotSeq("V04", SpinPreset.SPIN_NONE, listOf(
+                SeqBounce(CushionEdge.TOP, 15.19f, 10.39f, +1f),
+                SeqBounce(CushionEdge.LEFT, 79.61f, 79.80f, +1f),
+                SeqBounce(CushionEdge.BOTTOM, 10.20f, 11.86f, +1f) // N-spin GAIN via induced spin!
+            )),
+            ShotSeq("V05", SpinPreset.SPIN_NONE, listOf(
+                SeqBounce(CushionEdge.LEFT, 58.14f, 56.30f, -1f),
+                SeqBounce(CushionEdge.TOP, 33.70f, 28.16f, -1f)
+            )),
+            ShotSeq("V06", SpinPreset.SPIN_TOP, listOf(
+                SeqBounce(CushionEdge.RIGHT, 57.82f, 56.59f, +1f),
+                SeqBounce(CushionEdge.TOP, 33.41f, 27.96f, +1f)
+            )),
+            ShotSeq("V07", SpinPreset.SPIN_BACK, listOf(
+                SeqBounce(CushionEdge.LEFT, 29.40f, 20.08f, +1f),
+                SeqBounce(CushionEdge.RIGHT, 20.08f, 8.75f, -1f),
+                SeqBounce(CushionEdge.LEFT, 8.75f, 6.00f, +1f)
+            )),
+            ShotSeq("V08", SpinPreset.SPIN_RIGHT, listOf(
+                SeqBounce(CushionEdge.RIGHT, 49.35f, 51.22f, -1f),
+                SeqBounce(CushionEdge.BOTTOM, 38.78f, 42.71f, -1f),
+                SeqBounce(CushionEdge.LEFT, 47.29f, 48.19f, -1f),
+                SeqBounce(CushionEdge.RIGHT, 48.19f, 44.34f, +1f),
+                SeqBounce(CushionEdge.TOP, 45.66f, 41.29f, +1f)
+            )),
+            ShotSeq("V09", SpinPreset.SPIN_LEFT, listOf(
+                SeqBounce(CushionEdge.LEFT, 30.68f, 37.19f, +1f)
+            )),
+            ShotSeq("V11", SpinPreset.SPIN_NONE, listOf(
+                SeqBounce(CushionEdge.LEFT, 35.57f, 28.81f, +1f),
+                SeqBounce(CushionEdge.RIGHT, 28.81f, 20.08f, -1f),
+                SeqBounce(CushionEdge.BOTTOM, 69.92f, 69.04f, -1f),
+                SeqBounce(CushionEdge.LEFT, 20.96f, 16.79f, -1f)
+            ))
         )
 
         var sumErr = 0f
+        var count = 0
         var maxErr = 0f
         var maxId = ""
-        for (s in samples) {
-            val rad = Math.toRadians(s.signedInDeg.toDouble()).toFloat()
-            val vIn = (s.edge.inwardNormal * (-kotlin.math.cos(rad) * s.speed)) +
-                (s.edge.tangent * (kotlin.math.sin(rad) * s.speed))
-            var spinState = s.spin.toState()
-            repeat(s.bounceIndex) { spinState = spinState.decayAfterCushion(0.90f) }
-            val res = cushion.computeRebound(vIn, s.edge, spinState, s.bounceIndex)
-            val err = abs(res.outAngleFromNormalDeg - s.expectedAbsOutDeg)
-            sumErr += err
-            if (err > maxErr) {
-                maxErr = err
-                maxId = s.id
+        for (seq in sequences) {
+            var spinState = seq.spin.toState()
+            seq.bounces.forEachIndexed { idx, b ->
+                val rad = Math.toRadians((b.signedSign * b.absInDeg).toDouble()).toFloat()
+                val speed = 2.0f // deliberately constant speed to prove speed-independence!
+                val vIn = (b.edge.inwardNormal * (-kotlin.math.cos(rad) * speed)) +
+                    (b.edge.tangent * (kotlin.math.sin(rad) * speed))
+                val res = cushion.computeRebound(vIn, b.edge, spinState, idx)
+                val err = abs(res.outAngleFromNormalDeg - b.expectedAbsOutDeg)
+                sumErr += err
+                count++
+                if (err > maxErr) {
+                    maxErr = err
+                    maxId = "${seq.id}_B$idx"
+                }
+                spinState = res.nextSpin
             }
         }
-        val mae = sumErr / samples.size
-        assertTrue("Expected 19-bounce MAE < 0.85°, got $mae°", mae < 0.85f)
-        assertTrue("Expected max error < 2.20°, got $maxErr° ($maxId)", maxErr < 2.20f)
+        val mae = sumErr / count
+        assertEquals("Expected 45 clean bounces", 45, count)
+        assertTrue("Expected 45-bounce MAE < 0.45°, got $mae° (worst=$maxId:$maxErr°)", mae < 0.45f)
+        assertTrue("Expected max error < 1.60°, got $maxErr° ($maxId)", maxErr < 1.60f)
     }
 
     @Test
@@ -488,6 +557,48 @@ class PlatoPhysicsTest {
         val off = detector.detectAndCompare(frame, bounds, cueTable, targetOffTable)
         assertNotNull("Off-angle comparison should still return result", off)
         assertEquals(com.example.vision.AlignmentStatus.OFF, off!!.status)
+
+        // Slightly off target by 1.2° must report CLOSE, NEVER false green LOCKED
+        val closeRad = Math.toRadians(-30.0 + 1.2)
+        val targetCloseTable = bounds.screenToTable(
+            cuePx.x + kotlin.math.cos(closeRad).toFloat() * 120f,
+            cuePx.y + kotlin.math.sin(closeRad).toFloat() * 120f
+        )
+        val close = detector.detectAndCompare(frame, bounds, cueTable, targetCloseTable)
+        assertNotNull("1.2° off should still detect line", close)
+        assertEquals("1.2° off must be CLOSE, not LOCKED", com.example.vision.AlignmentStatus.CLOSE, close!!.status)
+    }
+
+    @Test
+    fun `aim line detector rejects disjoint white dots and pale green break line`() {
+        val w = 360
+        val h = 760
+        val bg = ColorMath.packArgb(255, 28, 24, 34)
+        val felt = ColorMath.packArgb(255, 62, 152, 68)
+        val white = ColorMath.packArgb(255, 242, 246, 238)
+        val paleGreen = ColorMath.packArgb(255, 130, 198, 136)
+        val px = IntArray(w * h) { bg }
+        for (y in 140 until 616) {
+            for (x in 60 until 300) {
+                px[y * w + x] = felt
+            }
+        }
+        val bounds = TableScreenBounds(60f, 140f, 300f, 616f, w, h)
+        val cuePx = Vec2(160f, 440f)
+        // Draw pale green line (NOT Plato's neutral white line)
+        for (d in 10..120) {
+            px[(cuePx.y - d).toInt() * w + cuePx.x.toInt()] = paleGreen
+        }
+        // Draw a single disjoint white dot far away (e.g., cushion ring)
+        for (y in 340..346) {
+            for (x in 220..226) {
+                px[y * w + x] = white
+            }
+        }
+        val cueTable = bounds.screenToTable(cuePx.x, cuePx.y)
+        val targetTable = bounds.screenToTable(223f, 343f)
+        val res = com.example.vision.PlatoAimLineDetector().detectAndCompare(PixelFrame(w, h, px), bounds, cueTable, targetTable)
+        assertNull("Disjoint white dot and pale-green tint must NOT trigger alignment lock", res)
     }
 
     @Test

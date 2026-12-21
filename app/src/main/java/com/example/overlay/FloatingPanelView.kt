@@ -86,7 +86,7 @@ class FloatingPanelView(
         setPadding(dp(6), dp(4), dp(6), dp(4))
         background = roundedBg(cBg, dp(10).toFloat(), cBorder, dp(1))
 
-        // Row 1 (24dp): Draggable header bar — grip + concise status + optional TRY chip + Scan + ⚙ + – + ✕
+        // Row 1 (24dp): Draggable header bar — ✕ separated on LEFT, grip + status + TRY + Scan + ⚙ + – on RIGHT
         val header = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -94,6 +94,9 @@ class FloatingPanelView(
                 bottomMargin = dp(2)
             }
         }
+        header.addView(makeMiniAction("✕", cCoral, Color.BLACK) { callbacks.onStopClicked() })
+        header.addView(makeSpacer(4))
+
         val grip = TextView(context).apply {
             text = "⋮⋮"
             setTextColor(Color.argb(170, 148, 163, 184))
@@ -146,8 +149,6 @@ class FloatingPanelView(
         header.addView(makeSpacer(3))
 
         header.addView(makeMiniAction("–", cSurface, Color.WHITE) { callbacks.onMinimizeClicked() })
-        header.addView(makeSpacer(3))
-        header.addView(makeMiniAction("✕", cCoral, Color.BLACK) { callbacks.onStopClicked() })
 
         header.setOnTouchListener { _, ev ->
             when (ev.action) {

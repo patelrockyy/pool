@@ -36,9 +36,9 @@ class BallCollisionModel(
         const val MIN_INITIAL_SPEED: Float = 0.65f
         const val MAX_INITIAL_SPEED: Float = 4.25f
 
-        /** Fitted from 60fps unique-frame segments (S9/S10/S17/S19/S23): effective k≈0.75/s with 0.04/v floor -> k=0.66/s */
-        const val LINEAR_DRAG_RATE: Float = 0.66f
-        const val COULOMB_FLOOR_DECEL: Float = 0.04f
+        /** Fitted across 6 clean legs (0.10–2.31 W/s) in 1280x800 clips: exponential drag k = 0.87 / s */
+        const val LINEAR_DRAG_RATE: Float = 0.87f
+        const val COULOMB_FLOOR_DECEL: Float = 0.015f
         const val SLIDING_FRICTION_EXTRA: Float = 0.14f
 
         const val BALL_RESTITUTION: Float = 0.94f
@@ -59,7 +59,7 @@ class BallCollisionModel(
 
         /**
          * Analytical speed remaining after traveling `distance` normalized units under
-         * Plato's exponential linear drag + Coulomb floor.
+         * Plato's exponential drag (dv/dt = -k*v => v(x) = v0 - k*x).
          */
         fun speedAfterDistance(initialSpeed: Float, distance: Float): Float {
             if (initialSpeed <= STOP_SPEED_THRESHOLD) return 0f
@@ -77,14 +77,14 @@ class BallCollisionModel(
             spinPreset: SpinPreset = SpinPreset.SPIN_NONE
         ): Float {
             val baseRet = when (spinPreset) {
-                SpinPreset.SPIN_TOP -> 0.87f
-                SpinPreset.SPIN_BACK -> 0.74f
-                else -> 0.80f
+                SpinPreset.SPIN_TOP -> 0.95f
+                SpinPreset.SPIN_BACK -> 0.91f
+                else -> 0.94f
             }
             var retPow = 1f
             repeat(bounceCount) { retPow *= baseRet }
             val endFloor = 0.25f
-            return ((endFloor / retPow) + totalDistance * (LINEAR_DRAG_RATE * 1.15f))
+            return ((endFloor / retPow) + totalDistance * (LINEAR_DRAG_RATE * 1.05f))
                 .coerceIn(MIN_INITIAL_SPEED, MAX_INITIAL_SPEED)
         }
     }
@@ -229,7 +229,9 @@ class BallCollisionModel(
 
             if (cuePocketed == null) {
                 cueVel = applyFriction(cueVel, cueSpin, TIME_STEP_SEC)
-                cueSpin = cueSpin.decayForTimeStep(TIME_STEP_SEC)
+                cueSpin = cueSpin.copy(
+                    verticalIntensity = cueSpin.verticalIntensity * (1f - 0.10f * TIME_STEP_SEC).coerceIn(0f, 1f)
+                )
             }
             if (objPos != null && objPocketed == null) {
                 objVel = applyFriction(objVel, objSpin, TIME_STEP_SEC)

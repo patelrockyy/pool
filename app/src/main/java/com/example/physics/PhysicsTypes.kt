@@ -216,6 +216,9 @@ object TableGeometry {
     // Plato cushion/ghost hollow ring radius ~6.4 px (0.0262 W ≈ 1.00 * BALL_RADIUS), stroke ~1.35 px (0.0056 W)
     const val PLATO_GUIDE_LINE_WIDTH_RATIO: Float = 0.0074f
     const val PLATO_GUIDE_LINE_BORDER_RATIO: Float = 0.0148f
+    // Thinner centerline ratio for the first cue-ball leg so it nests inside Plato's white line
+    const val PLATO_CUE_CENTERLINE_RATIO: Float = 0.0030f
+    const val PLATO_CUE_BORDER_RATIO: Float = 0.0052f
     const val PLATO_GHOST_RING_STROKE_RATIO: Float = 0.0056f
 
     // Measured pocket mouth openings relative to inner cushion nose (L=117, R=361, T=212, B=698):

@@ -253,13 +253,17 @@ class TableDetector {
             if (ridgePos < 0 || bestContrast < 18f) return fallbackVal
 
             // 2. Step INWARD from the bevel ridge to the dark inner shadow trough (where balls & Plato's circle sit!)
+            //    Pick the trough pixel closest to the bevel ridge without symmetric parabolic interpolation,
+            //    since the steep bright bevel wall always biases a symmetric parabola inward toward flat felt.
             val maxInward = max(3, (spanW * 0.015f).toInt())
             val ridgeG = sample(ridgePos)
             var minPos = ridgePos
             var minG = ridgeG
+            val troughSamples = ArrayList<Pair<Int, Float>>(maxInward)
             for (k in 1..maxInward) {
                 val p = (ridgePos + inwardStep * k).coerceIn(0, maxValid)
                 val g = sample(p)
+                troughSamples.add(p to g)
                 if (g < minG) {
                     minG = g
                     minPos = p
@@ -267,12 +271,15 @@ class TableDetector {
                     break // climbed back up onto flat green felt
                 }
             }
-            // Sub-pixel trough refinement using neighboring pixels around minPos
-            val gPrev = sample((minPos - 1).coerceIn(0, maxValid))
-            val gNext = sample((minPos + 1).coerceIn(0, maxValid))
-            val denom = (gPrev - 2f * minG + gNext)
-            val subOffset = if (denom > 1f) (0.5f * (gPrev - gNext) / denom).coerceIn(-0.45f, 0.45f) else 0f
-            return minPos.toFloat() + subOffset
+            // Prefer the outermost dark trough pixel adjacent to the bevel (prevents R/B from shifting inward
+            // due to top-left overhead lighting asymmetry or faint interior overlay strokes).
+            val outerTol = if (inwardStep < 0) 12f else 4f
+            for ((p, g) in troughSamples) {
+                if (g <= minG + outerTol) {
+                    return p.toFloat()
+                }
+            }
+            return minPos.toFloat()
         }
 
         val noseL = findInnerShadowEdge(outerL..(outerL + maxSearchX).coerceAtMost(w - 1), ::avgGreenAtCol, +1, w - 1, fallback.leftPx)
