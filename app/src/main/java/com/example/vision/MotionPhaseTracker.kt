@@ -14,8 +14,8 @@ enum class MotionPhase {
  */
 class MotionPhaseTracker {
     companion object {
-        const val MOTION_THRESHOLD: Float = 0.020f
-        const val MATCH_MAX_DIST: Float = 0.35f
+        const val MOTION_THRESHOLD: Float = 0.032f
+        const val MATCH_MAX_DIST: Float = 0.22f
         const val TARGET_REMATCH_DIST: Float = 0.16f
     }
 
@@ -34,19 +34,26 @@ class MotionPhaseTracker {
             return MotionPhase.STATIONARY
         }
 
-        var maxDisp = 0f
+        // Compare closest matching pairs — require at least 1 cue or multiple object balls actually displaced
+        var movedCount = 0
         for (curr in currentBalls) {
             val nearest = previousBalls.minByOrNull { it.position.distanceTo(curr.position) }
             if (nearest != null) {
                 val d = nearest.position.distanceTo(curr.position)
-                if (d < MATCH_MAX_DIST && d > maxDisp) {
-                    maxDisp = d
+                if (d in MOTION_THRESHOLD..MATCH_MAX_DIST) {
+                    movedCount++
                 }
             }
         }
 
+        val cueMoved = currentBalls.firstOrNull { it.id == 0 }?.let { currCue ->
+            previousBalls.firstOrNull { it.id == 0 }?.let { prevCue ->
+                currCue.position.distanceTo(prevCue.position) > MOTION_THRESHOLD
+            }
+        } ?: false
+
         previousBalls = currentBalls
-        return if (maxDisp > MOTION_THRESHOLD) {
+        return if (cueMoved || movedCount >= 2) {
             stationaryFrames = 0
             MotionPhase.IN_PROGRESS
         } else {

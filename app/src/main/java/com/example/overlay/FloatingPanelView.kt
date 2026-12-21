@@ -67,6 +67,7 @@ class FloatingPanelView(
 
     private var optionsExpanded = false
     private var suggestedPocket: PocketId? = null
+    private var suggestNormalFallback: Boolean = false
     private var dragStartX = 0f
     private var dragStartY = 0f
 
@@ -116,7 +117,11 @@ class FloatingPanelView(
         header.addView(statusLabel)
 
         tryAltChip = makeMiniAction("TRY", cAmber, Color.BLACK) {
-            suggestedPocket?.let { callbacks.onPocketSelected(it) }
+            if (suggestNormalFallback) {
+                callbacks.onShotTypeSelected(ShotType.NORMAL)
+            } else {
+                suggestedPocket?.let { callbacks.onPocketSelected(it) }
+            }
         }.apply {
             visibility = View.GONE
         }
@@ -302,18 +307,33 @@ class FloatingPanelView(
         solution: ShotSolution?,
         motionInProgress: Boolean,
         alignmentResult: AimAlignmentResult? = null,
-        alignCheckEnabled: Boolean = true
+        alignCheckEnabled: Boolean = true,
+        normalFallbackAvailable: Boolean = false
     ) {
         val objectBalls = balls.filter { it.id != 0 }
         val hasCue = balls.any { it.id == 0 }
         val mode = settings.gameMode.shortCode
 
         suggestedPocket = (solution as? ShotSolution.Impossible)?.suggestedPocket
-        if (suggestedPocket != null && solution is ShotSolution.Impossible) {
-            tryAltChip.text = "→${suggestedPocket!!.shortCode}"
-            tryAltChip.visibility = View.VISIBLE
-        } else {
-            tryAltChip.visibility = View.GONE
+        suggestNormalFallback = solution is ShotSolution.Impossible &&
+            settings.selectedShotType != ShotType.NORMAL &&
+            normalFallbackAvailable
+        when {
+            suggestNormalFallback -> {
+                tryAltChip.text = "→Nrm"
+                tryAltChip.background = roundedBg(cAccent, dp(6).toFloat(), Color.TRANSPARENT, 0)
+                tryAltChip.setTextColor(Color.BLACK)
+                tryAltChip.visibility = View.VISIBLE
+            }
+            suggestedPocket != null && solution is ShotSolution.Impossible -> {
+                tryAltChip.text = "→${suggestedPocket!!.shortCode}"
+                tryAltChip.background = roundedBg(cAmber, dp(6).toFloat(), Color.TRANSPARENT, 0)
+                tryAltChip.setTextColor(Color.BLACK)
+                tryAltChip.visibility = View.VISIBLE
+            }
+            else -> {
+                tryAltChip.visibility = View.GONE
+            }
         }
 
         when {
@@ -365,7 +385,11 @@ class FloatingPanelView(
                 }
             }
             solution is ShotSolution.Impossible -> {
-                statusLabel.text = "NO ${solution.requestedPocket.shortCode}"
+                statusLabel.text = if (settings.selectedShotType == ShotType.NORMAL) {
+                    "NO ${solution.requestedPocket.shortCode}"
+                } else {
+                    "NO ${solution.requestedPocket.shortCode} (${settings.selectedShotType.shortLabel})"
+                }
                 statusLabel.setTextColor(cCoral)
             }
             else -> {

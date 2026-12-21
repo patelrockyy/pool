@@ -171,6 +171,13 @@ class BallDetector {
                 }
                 if (nearPocket && darkRatio > 0.45f) continue
 
+                // Reject Plato's hollow white aiming/cushion circles (empty green felt inside ring)
+                if (whiteRatio > 0.12f && chromRatio < 0.35f &&
+                    isHollowCircle(frame, centerX, centerY, expectedRadiusPx * 0.48f, hsv)
+                ) {
+                    continue
+                }
+
                 val domArgb = if (stats.chrom > 0) {
                     ColorMath.packArgb(255, stats.rSum / stats.chrom, stats.gSum / stats.chrom, stats.bSum / stats.chrom)
                 } else {
@@ -313,6 +320,43 @@ class BallDetector {
         } else {
             coarseCx to coarseCy
         }
+    }
+
+    /**
+     * Returns true when the interior disc around a candidate blob center is mostly empty
+     * green pool felt, distinguishing Plato's hollow white cushion aiming circles from solid
+     * or striped balls.
+     */
+    private fun isHollowCircle(
+        frame: PixelFrame,
+        cx: Float,
+        cy: Float,
+        innerRadiusPx: Float,
+        hsv: FloatArray
+    ): Boolean {
+        val rInt = max(1, innerRadiusPx.toInt())
+        val rSq = innerRadiusPx * innerRadiusPx
+        val x0 = (cx.toInt() - rInt).coerceIn(0, frame.width - 1)
+        val x1 = (cx.toInt() + rInt).coerceIn(0, frame.width - 1)
+        val y0 = (cy.toInt() - rInt).coerceIn(0, frame.height - 1)
+        val y1 = (cy.toInt() + rInt).coerceIn(0, frame.height - 1)
+
+        var total = 0
+        var felt = 0
+        for (y in y0..y1) {
+            val dy = y - cy
+            val rowOffset = y * frame.width
+            for (x in x0..x1) {
+                val dx = x - cx
+                if (dx * dx + dy * dy <= rSq) {
+                    total++
+                    if (ColorMath.isPoolFeltColor(frame.pixels[rowOffset + x], hsv)) {
+                        felt++
+                    }
+                }
+            }
+        }
+        return total > 0 && felt.toFloat() / total.toFloat() >= 0.55f
     }
 
     private data class DiscStats(

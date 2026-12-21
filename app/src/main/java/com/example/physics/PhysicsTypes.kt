@@ -207,9 +207,9 @@ object TableGeometry {
     const val MIN_BALL_SEPARATION: Float = BALL_RADIUS * 2f // 0.0532f
     const val POCKET_EXCLUSION_MULTIPLIER: Float = 1.18f
 
-    /** Measured cushion rubber thickness relative to outer felt boundary (5.6px / 250px ~ 0.022W). */
-    const val OUTER_FELT_TO_NOSE_INSET_X: Float = 0.014f
-    const val OUTER_FELT_TO_NOSE_INSET_Y: Float = 0.009f
+    /** Measured outer green cushion rubber -> inner shadow playfield edge (16px/692px X, 16px/1357px Y). */
+    const val OUTER_FELT_TO_NOSE_INSET_X: Float = 0.023f
+    const val OUTER_FELT_TO_NOSE_INSET_Y: Float = 0.012f
 
     // Measured from vA@12.0s & vA@22.2s (244 px inner table width):
     // Plato aiming line white core ~1.8 px (0.0074 W), dark outer border ~3.6 px (0.0148 W)

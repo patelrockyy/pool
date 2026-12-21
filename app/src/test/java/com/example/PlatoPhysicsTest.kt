@@ -489,4 +489,112 @@ class PlatoPhysicsTest {
         assertNotNull("Off-angle comparison should still return result", off)
         assertEquals(com.example.vision.AlignmentStatus.OFF, off!!.status)
     }
+
+    @Test
+    fun `ball detector rejects hollow white cushion circle while keeping real cue and yellow balls`() {
+        val w = 540
+        val h = 1170
+        val bg = ColorMath.packArgb(255, 28, 24, 34)
+        val felt = ColorMath.packArgb(255, 62, 152, 68)
+        val white = ColorMath.packArgb(255, 248, 250, 252)
+        val yellow = ColorMath.packArgb(255, 242, 200, 32)
+        val px = IntArray(w * h) { bg }
+
+        // Felt 340 x 674 at (100..440, 280..954) -> expected R ≈ 9.0 px (half-res Plato scale)
+        for (y in 280 until 954) {
+            for (x in 100 until 440) {
+                px[y * w + x] = felt
+            }
+        }
+        val bounds = TableScreenBounds(100f, 280f, 440f, 954f, w, h)
+
+        fun drawDisc(cx: Int, cy: Int, r: Int, color: Int) {
+            for (y in (cy - r)..(cy + r)) {
+                for (x in (cx - r)..(cx + r)) {
+                    if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r) {
+                        px[y * w + x] = color
+                    }
+                }
+            }
+        }
+
+        fun drawHollowRing(cx: Int, cy: Int, outerR: Int, innerR: Int, color: Int) {
+            for (y in (cy - outerR)..(cy + outerR)) {
+                for (x in (cx - outerR)..(cx + outerR)) {
+                    val d2 = (x - cx) * (x - cx) + (y - cy) * (y - cy)
+                    if (d2 in (innerR * innerR)..(outerR * outerR)) {
+                        px[y * w + x] = color
+                    }
+                }
+            }
+        }
+
+        drawDisc(220, 720, 9, white)            // solid cue ball
+        drawDisc(300, 520, 9, yellow)           // solid yellow ball
+        drawHollowRing(430, 620, 9, 5, white)   // Plato hollow white cushion circle
+
+        val balls = BallDetector().detectBalls(PixelFrame(w, h, px), bounds, GameMode.NINE_BALL)
+        assertEquals("Hollow white circle must be rejected, leaving only cue + yellow ball: $balls", 2, balls.size)
+        assertTrue("Cue ball (id=0) must remain", balls.any { it.id == 0 })
+        assertTrue("Yellow ball (id=1) must remain", balls.any { it.id == 1 })
+    }
+
+    @Test
+    fun `table detector snaps inward from bright bevel ridge to dark inner shadow trough`() {
+        val w = 540
+        val h = 1170
+        val bg = ColorMath.packArgb(255, 30, 26, 36)
+        val bevel = ColorMath.packArgb(255, 82, 180, 92)    // bright outer bevel highlight ridge
+        val shadow = ColorMath.packArgb(255, 32, 74, 38)    // dark inner cushion shadow trough
+        val felt = ColorMath.packArgb(255, 58, 148, 66)     // flat inner green felt
+        val px = IntArray(w * h) { bg }
+
+        // Outer green bevel spans x=96..444, y=282..960
+        // Bright ridge sits at L=99, R=441, T=285, B=957
+        // Dark shadow trough sits 3px INWARD at L=102, R=438, T=288, B=954
+        for (y in 282..960) {
+            for (x in 96..444) {
+                val distL = x - 96
+                val distR = 444 - x
+                val distT = y - 282
+                val distB = 960 - y
+                val d = minOf(distL, distR, distT, distB)
+                px[y * w + x] = when {
+                    d in 2..4 -> bevel
+                    d in 5..7 -> shadow
+                    else -> felt
+                }
+            }
+        }
+
+        val bounds = TableDetector().detectTable(PixelFrame(w, h, px), forceRescan = true)
+        assertNotNull("Table should be detected", bounds)
+        assertTrue("Left bound (${bounds!!.leftPx}) must snap inward to shadow trough (~102), not bevel (~99)", bounds.leftPx >= 100.8f && bounds.leftPx <= 104.5f)
+        assertTrue("Right bound (${bounds.rightPx}) must snap inward to shadow trough (~438), not bevel (~441)", bounds.rightPx <= 439.2f && bounds.rightPx >= 435.5f)
+        assertTrue("Top bound (${bounds.topPx}) must snap inward to shadow trough (~288), not bevel (~285)", bounds.topPx >= 286.8f && bounds.topPx <= 290.5f)
+        assertTrue("Bottom bound (${bounds.bottomPx}) must snap inward to shadow trough (~954), not bevel (~957)", bounds.bottomPx <= 955.2f && bounds.bottomPx >= 951.5f)
+    }
+
+    @Test
+    fun `motion phase tracker ignores a single appearing artifact while balls remain stationary`() {
+        val tracker = MotionPhaseTracker()
+        val f1 = listOf(
+            DetectedBall(0, Vec2(0.50f, 1.30f)),
+            DetectedBall(1, Vec2(0.30f, 0.80f)),
+            DetectedBall(8, Vec2(0.70f, 0.60f))
+        )
+        assertEquals(MotionPhase.STATIONARY, tracker.evaluate(f1))
+
+        // One spurious ring appears 0.09 away from #8 while all real balls stay put
+        val f2 = f1 + DetectedBall(7, Vec2(0.79f, 0.60f))
+        assertEquals(MotionPhase.STATIONARY, tracker.evaluate(f2))
+
+        // Actual cue ball movement still triggers IN_PROGRESS
+        val f3 = listOf(
+            DetectedBall(0, Vec2(0.50f, 1.15f)),
+            DetectedBall(1, Vec2(0.30f, 0.80f)),
+            DetectedBall(8, Vec2(0.70f, 0.60f))
+        )
+        assertEquals(MotionPhase.IN_PROGRESS, tracker.evaluate(f3))
+    }
 }

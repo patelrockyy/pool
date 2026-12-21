@@ -230,25 +230,55 @@ class TableDetector {
             return if (n > 0) sum / n else 0f
         }
 
-        fun findPeak(candidates: IntRange, sample: (Int) -> Float, shadowOffset: Int, fallbackVal: Float): Float {
-            var bestPos = -1
+        fun findInnerShadowEdge(
+            candidates: IntRange,
+            sample: (Int) -> Float,
+            inwardStep: Int,
+            maxValid: Int,
+            fallbackVal: Float
+        ): Float {
+            // 1. Locate bright outer bevel highlight ridge (G > 115 with crisp drop into inner shadow)
+            var ridgePos = -1
             var bestContrast = 0f
+            val shadowDist = max(2, (spanW * 0.009f).toInt())
             for (c in candidates) {
                 val g = sample(c)
-                val gShadow = sample(c + shadowOffset)
+                val gShadow = sample((c + inwardStep * shadowDist).coerceIn(0, maxValid))
                 val contrast = g - gShadow
-                if (g > 110f && contrast > bestContrast) {
+                if (g > 115f && contrast > bestContrast) {
                     bestContrast = contrast
-                    bestPos = c
+                    ridgePos = c
                 }
             }
-            return if (bestPos >= 0 && bestContrast >= 18f) bestPos.toFloat() else fallbackVal
+            if (ridgePos < 0 || bestContrast < 18f) return fallbackVal
+
+            // 2. Step INWARD from the bevel ridge to the dark inner shadow trough (where balls & Plato's circle sit!)
+            val maxInward = max(3, (spanW * 0.015f).toInt())
+            val ridgeG = sample(ridgePos)
+            var minPos = ridgePos
+            var minG = ridgeG
+            for (k in 1..maxInward) {
+                val p = (ridgePos + inwardStep * k).coerceIn(0, maxValid)
+                val g = sample(p)
+                if (g < minG) {
+                    minG = g
+                    minPos = p
+                } else if (g > minG + 10f && k >= 2) {
+                    break // climbed back up onto flat green felt
+                }
+            }
+            // Sub-pixel trough refinement using neighboring pixels around minPos
+            val gPrev = sample((minPos - 1).coerceIn(0, maxValid))
+            val gNext = sample((minPos + 1).coerceIn(0, maxValid))
+            val denom = (gPrev - 2f * minG + gNext)
+            val subOffset = if (denom > 1f) (0.5f * (gPrev - gNext) / denom).coerceIn(-0.45f, 0.45f) else 0f
+            return minPos.toFloat() + subOffset
         }
 
-        val noseL = findPeak(outerL..(outerL + maxSearchX).coerceAtMost(w - 1), ::avgGreenAtCol, +2, fallback.leftPx)
-        val noseR = findPeak((outerR - maxSearchX).coerceAtLeast(0)..outerR, ::avgGreenAtCol, -2, fallback.rightPx)
-        val noseT = findPeak(outerT..(outerT + maxSearchY).coerceAtMost(h - 1), ::avgGreenAtRow, +2, fallback.topPx)
-        val noseB = findPeak((outerB - maxSearchY).coerceAtLeast(0)..outerB, ::avgGreenAtRow, -2, fallback.bottomPx)
+        val noseL = findInnerShadowEdge(outerL..(outerL + maxSearchX).coerceAtMost(w - 1), ::avgGreenAtCol, +1, w - 1, fallback.leftPx)
+        val noseR = findInnerShadowEdge((outerR - maxSearchX).coerceAtLeast(0)..outerR, ::avgGreenAtCol, -1, w - 1, fallback.rightPx)
+        val noseT = findInnerShadowEdge(outerT..(outerT + maxSearchY).coerceAtMost(h - 1), ::avgGreenAtRow, +1, h - 1, fallback.topPx)
+        val noseB = findInnerShadowEdge((outerB - maxSearchY).coerceAtLeast(0)..outerB, ::avgGreenAtRow, -1, h - 1, fallback.bottomPx)
 
         // Sanity check aspect ratio before accepting bevel refinement
         val rW = noseR - noseL

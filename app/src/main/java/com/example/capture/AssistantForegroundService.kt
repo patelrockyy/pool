@@ -97,6 +97,7 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
     private var selectedTargetBallId: Int? = null
     private var requestedPocket: PocketId = PocketId.TOP_RIGHT
     private var currentSolution: ShotSolution? = null
+    private var normalFallbackAvailable = false
     private var currentAlignment: AimAlignmentResult? = null
     private var alignCheckEnabled = true
     private var motionInProgress = false
@@ -119,6 +120,10 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
                     cushionAngleLossScale = settings.cushionAngleLossScale,
                     sidespinScale = settings.sidespinScale
                 )
+                if (!settings.autoDetectTable && motionInProgress) {
+                    motionTracker.reset()
+                    motionInProgress = false
+                }
                 applyPanelWidth(settings.floatingPanelWidthDp)
                 recomputeAndRender()
             }
@@ -448,6 +453,8 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
         val prevPuckVis = puckView?.visibility ?: View.VISIBLE
 
         if (fromAimButton) {
+            motionTracker.reset()
+            motionInProgress = false
             flashPuck("...", Color.argb(255, 251, 146, 60), resetAfterMs = 0L)
             if (!currentSettings.showGuidelines) {
                 currentSettings = currentSettings.copy(showGuidelines = true)
@@ -472,7 +479,12 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
                 capturedRawBounds = rawBounds
                 val balls = ballDetector.detectBalls(frame, rawBounds, currentSettings.gameMode)
                 val scaledBounds = rawBounds.scaleToScreen(captureManager.realWidthPx, captureManager.realHeightPx)
-                Triple(scaledBounds, balls, motionTracker.evaluate(balls))
+                val phase = if (currentSettings.autoDetectTable && !fromAimButton) {
+                    motionTracker.evaluate(balls)
+                } else {
+                    MotionPhase.STATIONARY
+                }
+                Triple(scaledBounds, balls, phase)
             }
         } finally {
             if (shouldHideOverlays) {
@@ -509,7 +521,7 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
 
         currentTableBounds = scaledBounds
         lastRawTableBounds = capturedRawBounds
-        motionInProgress = (phase == MotionPhase.IN_PROGRESS)
+        motionInProgress = currentSettings.autoDetectTable && !fromAimButton && (phase == MotionPhase.IN_PROGRESS)
         if (motionInProgress) currentAlignment = null
 
         // Freeze guideline updates during an active shot (unless user tapped AIM explicitly)
@@ -556,7 +568,7 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
         val cue = detectedBalls.firstOrNull { it.id == 0 }
         val target = detectedBalls.firstOrNull { it.id == selectedTargetBallId && it.id != 0 }
 
-        currentSolution = if (cue != null && target != null) {
+        val sol = if (cue != null && target != null) {
             shotSolver.solve(
                 cueBall = cue,
                 targetBall = target,
@@ -567,6 +579,24 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
             )
         } else {
             null
+        }
+        currentSolution = sol
+        normalFallbackAvailable = if (
+            sol is ShotSolution.Impossible &&
+            currentSettings.selectedShotType != ShotType.NORMAL &&
+            cue != null &&
+            target != null
+        ) {
+            shotSolver.solve(
+                cueBall = cue,
+                targetBall = target,
+                allBalls = detectedBalls,
+                requestedPocket = requestedPocket,
+                shotType = ShotType.NORMAL,
+                spinPreset = currentSettings.selectedSpin
+            ) is ShotSolution.Valid
+        } else {
+            false
         }
 
         if (currentSolution !is ShotSolution.Valid) currentAlignment = null
@@ -597,7 +627,8 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
             solution = currentSolution,
             motionInProgress = motionInProgress,
             alignmentResult = if (alignCheckEnabled) currentAlignment else null,
-            alignCheckEnabled = alignCheckEnabled
+            alignCheckEnabled = alignCheckEnabled,
+            normalFallbackAvailable = normalFallbackAvailable
         )
     }
 
