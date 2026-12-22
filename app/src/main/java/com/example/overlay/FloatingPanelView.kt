@@ -12,6 +12,7 @@ import android.view.MotionEvent
 import android.view.View
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
+import android.widget.PopupWindow
 import android.widget.SeekBar
 import android.widget.TextView
 import com.example.data.HelperSettings
@@ -57,8 +58,8 @@ class FloatingPanelView(
     private val tryAltChip: TextView
     private val ballRow: LinearLayout
     private val pocketButtons = mutableMapOf<PocketId, TextView>()
-    private val shotButtons = mutableMapOf<ShotType, TextView>()
-    private val spinButtons = mutableMapOf<SpinPreset, TextView>()
+    private val btnShotDropdown: TextView
+    private val btnSpinDropdown: TextView
     private val optionsDrawer: LinearLayout
     private val btnOptions: TextView
     private val btnShowHide: TextView
@@ -68,6 +69,7 @@ class FloatingPanelView(
     private val opacityBar: SeekBar
 
     private var optionsExpanded = false
+    private var activeDropdown: PopupWindow? = null
     private var suggestedPocket: PocketId? = null
     private var suggestNormalFallback: Boolean = false
     private var dragStartX = 0f
@@ -223,31 +225,21 @@ class FloatingPanelView(
         }
         addView(pRow)
 
-        // Row 4 (22dp): Shot types (Normal/Kick/Bank/Epic) + 5 discrete spins (N/L/R/T/B)
+        // Row 4 (22dp): Compact dropdown menus for Shot Type & Spin (Pockets remain directly visible above)
         val ssRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(22))
         }
-        ShotType.entries.forEachIndexed { i, st ->
-            if (i > 0) ssRow.addView(makeSpacer(2))
-            val btn = makeGridButton(st.shortLabel, weight = 1.45f) { callbacks.onShotTypeSelected(st) }
-            shotButtons[st] = btn
-            ssRow.addView(btn)
+        btnShotDropdown = makeGridButton("Shot: Normal ▾", weight = 1f) {
+            showShotTypeDropdown()
         }
-        ssRow.addView(View(context).apply {
-            setBackgroundColor(Color.argb(90, 148, 163, 184))
-            layoutParams = LayoutParams(dp(1), dp(14)).apply {
-                leftMargin = dp(4)
-                rightMargin = dp(4)
-            }
-        })
-        SpinPreset.entries.forEachIndexed { i, sp ->
-            if (i > 0) ssRow.addView(makeSpacer(2))
-            val btn = makeGridButton(sp.shortCode, weight = 0.85f) { callbacks.onSpinSelected(sp) }
-            spinButtons[sp] = btn
-            ssRow.addView(btn)
+        btnSpinDropdown = makeGridButton("Spin: N ▾", weight = 1f) {
+            showSpinDropdown()
         }
+        ssRow.addView(btnShotDropdown)
+        ssRow.addView(makeSpacer(4))
+        ssRow.addView(btnSpinDropdown)
         addView(ssRow)
 
         // Collapsible Row 5 (hidden by default so panel stays ~99dp tall!)
@@ -470,29 +462,29 @@ class FloatingPanelView(
             tv.setTextColor(if (sel) Color.BLACK else Color.WHITE)
         }
 
-        // Update Shot Type pills
-        shotButtons.forEach { (st, tv) ->
-            val sel = st == settings.selectedShotType
-            tv.background = roundedBg(
-                if (sel) cAccent else cSurface,
-                dp(6).toFloat(),
-                Color.TRANSPARENT,
-                0
-            )
-            tv.setTextColor(if (sel) Color.BLACK else Color.WHITE)
-        }
+        // Update Shot Type dropdown pill
+        lastShotType = settings.selectedShotType
+        val nonNormalShot = settings.selectedShotType != ShotType.NORMAL
+        btnShotDropdown.text = "Shot: ${settings.selectedShotType.shortLabel} ▾"
+        btnShotDropdown.background = roundedBg(
+            if (nonNormalShot) cAccent else cSurface,
+            dp(6).toFloat(),
+            if (nonNormalShot) Color.TRANSPARENT else Color.argb(110, 56, 189, 248),
+            if (nonNormalShot) 0 else dp(1)
+        )
+        btnShotDropdown.setTextColor(if (nonNormalShot) Color.BLACK else Color.WHITE)
 
-        // Update Spin pills
-        spinButtons.forEach { (sp, tv) ->
-            val sel = sp == settings.selectedSpin
-            tv.background = roundedBg(
-                if (sel) cGold else cSurface,
-                dp(6).toFloat(),
-                Color.TRANSPARENT,
-                0
-            )
-            tv.setTextColor(if (sel) Color.BLACK else Color.WHITE)
-        }
+        // Update Spin dropdown pill
+        lastSpinPreset = settings.selectedSpin
+        val hasSpin = settings.selectedSpin != SpinPreset.SPIN_NONE
+        btnSpinDropdown.text = "Spin: ${settings.selectedSpin.shortCode} ▾"
+        btnSpinDropdown.background = roundedBg(
+            if (hasSpin) cGold else cSurface,
+            dp(6).toFloat(),
+            if (hasSpin) Color.TRANSPARENT else Color.argb(110, 250, 204, 21),
+            if (hasSpin) 0 else dp(1)
+        )
+        btnSpinDropdown.setTextColor(if (hasSpin) Color.BLACK else Color.WHITE)
 
         btnShowHide.text = if (settings.showGuidelines) "Lines: ON" else "Lines: OFF"
         btnShowHide.background = roundedBg(if (settings.showGuidelines) cEmerald else cSurface, dp(6).toFloat(), Color.TRANSPARENT, 0)
@@ -550,6 +542,90 @@ class FloatingPanelView(
         cornerRadius = radiusPx
         setColor(fill)
         if (strokeWidth > 0) setStroke(strokeWidth, stroke)
+    }
+
+    private var lastShotType: ShotType = ShotType.NORMAL
+    private var lastSpinPreset: SpinPreset = SpinPreset.SPIN_NONE
+
+    private fun showShotTypeDropdown() {
+        val items = ShotType.entries.map { it.label }
+        showDarkDropdown(
+            anchor = btnShotDropdown,
+            items = items,
+            selectedIndex = ShotType.entries.indexOf(lastShotType),
+            accentColor = cAccent
+        ) { idx ->
+            ShotType.entries.getOrNull(idx)?.let { callbacks.onShotTypeSelected(it) }
+        }
+    }
+
+    private fun showSpinDropdown() {
+        val items = SpinPreset.entries.map { "${it.shortCode} — ${it.label}" }
+        showDarkDropdown(
+            anchor = btnSpinDropdown,
+            items = items,
+            selectedIndex = SpinPreset.entries.indexOf(lastSpinPreset),
+            accentColor = cGold
+        ) { idx ->
+            SpinPreset.entries.getOrNull(idx)?.let { callbacks.onSpinSelected(it) }
+        }
+    }
+
+    private fun showDarkDropdown(
+        anchor: View,
+        items: List<String>,
+        selectedIndex: Int,
+        accentColor: Int,
+        onSelect: (Int) -> Unit
+    ) {
+        activeDropdown?.dismiss()
+        val container = LinearLayout(context).apply {
+            orientation = VERTICAL
+            setPadding(dp(4), dp(4), dp(4), dp(4))
+            background = roundedBg(cBg, dp(8).toFloat(), accentColor, dp(1))
+        }
+        val popup = PopupWindow(
+            container,
+            maxOf(anchor.width, dp(128)),
+            LayoutParams.WRAP_CONTENT,
+            true
+        ).apply {
+            isOutsideTouchable = true
+            elevation = dp(8).toFloat()
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        }
+        items.forEachIndexed { idx, label ->
+            val selected = idx == selectedIndex
+            val row = TextView(context).apply {
+                text = if (selected) "✓ $label" else label
+                setTextColor(if (selected) Color.BLACK else Color.WHITE)
+                setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+                typeface = if (selected) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+                includeFontPadding = false
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(10), dp(7), dp(10), dp(7))
+                background = roundedBg(
+                    if (selected) accentColor else Color.TRANSPARENT,
+                    dp(5).toFloat(),
+                    Color.TRANSPARENT,
+                    0
+                )
+                setOnClickListener {
+                    popup.dismiss()
+                    onSelect(idx)
+                }
+            }
+            container.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT))
+        }
+        activeDropdown = popup
+        popup.setOnDismissListener { if (activeDropdown === popup) activeDropdown = null }
+        popup.showAsDropDown(anchor, 0, dp(3))
+    }
+
+    override fun onDetachedFromWindow() {
+        activeDropdown?.dismiss()
+        activeDropdown = null
+        super.onDetachedFromWindow()
     }
 
     private fun dp(value: Int): Int =

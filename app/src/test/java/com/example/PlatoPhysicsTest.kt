@@ -793,6 +793,38 @@ class PlatoPhysicsTest {
             val all = listOf(epic) + epic.alternatePaths
             assertTrue("All returned epic paths must have 3 distinct rails", all.all { sol -> sol.cushionContacts.size == 3 && sol.cushionContacts.map { it.edge }.toSet().size == 3 })
             assertTrue("No epic rail bounce may land near a pocket mouth", all.all { sol -> sol.cushionContacts.none { TableGeometry.isPointTooCloseToAnyPocket(it.point) } })
+            val launchSpeed = BallCollisionModel.powerToSpeed(epic.recommendedPower01)
+            assertEquals("Epic recommendedPower01 must match EPIC_LAUNCH_SPEED (3.95 W/s)", 3.95f, launchSpeed, 0.05f)
         }
+    }
+
+    @Test
+    fun `table detector ignores cyan-green overlay border drawn on right wall`() {
+        val w = 540
+        val h = 1170
+        val bg = ColorMath.packArgb(255, 30, 26, 36)
+        val bevel = ColorMath.packArgb(255, 82, 180, 92)
+        val shadow = ColorMath.packArgb(255, 32, 74, 38)
+        val felt = ColorMath.packArgb(255, 58, 148, 66)
+        val overlayStroke = ColorMath.packArgb(255, 38, 196, 142) // #26C48E (B-R = +104)
+        val px = IntArray(w * h) { bg }
+
+        for (y in 282..960) {
+            for (x in 96..444) {
+                val d = minOf(x - 96, 444 - x, y - 282, 960 - y)
+                px[y * w + x] = when {
+                    d in 2..4 -> bevel
+                    d in 5..7 -> shadow
+                    else -> felt
+                }
+            }
+        }
+        // Inject a stale green overlay border line 1px inside the right wall across part of the sampling band
+        for (y in 400..520) {
+            px[y * w + 436] = overlayStroke
+        }
+        val bounds = TableDetector().detectTable(PixelFrame(w, h, px), forceRescan = true)
+        assertNotNull("Table should be detected", bounds)
+        assertTrue("Right bound (${bounds!!.rightPx}) must stay anchored on real shadow trough (~438–439), not overlay stroke", bounds.rightPx in 436.0f..440.0f)
     }
 }

@@ -65,7 +65,7 @@ class ShotSolver(
         private const val EPIC_LAUNCH_SPEED = 3.95f
         private const val EPIC_MIN_ARRIVAL_SPEED = 0.40f
         private const val MAX_SOLVE_ERR_ONE_RAIL = 0.022f
-        private const val MAX_SOLVE_ERR_EPIC = 0.055f
+        private const val MAX_SOLVE_ERR_EPIC = 0.018f
 
         /**
          * Precomputed list of all ordered triples of 3 DISTINCT physical cushions (4 × 3 × 2 = 24).
@@ -468,7 +468,7 @@ class ShotSolver(
                     cushionContacts = contacts,
                     cutAngleDeg = cutDeg,
                     totalDistance = totalDist,
-                    recommendedPower01 = estimatePower(totalDist, 3, spinPreset)
+                    recommendedPower01 = speedToPower01(EPIC_LAUNCH_SPEED)
                 )
             )
         }
@@ -550,7 +550,7 @@ class ShotSolver(
         // Coarse local bracket around mirror-unfold seed (±0.42 rad = ±24°) to capture sidespin shift
         var bestAngle = seedAngle
         var bestTrace: EpicTrace? = null
-        val steps = 25
+        val steps = 41
         val halfSpan = 0.42f
         for (k in 0..steps) {
             val a = seedAngle - halfSpan + (2f * halfSpan * k) / steps
@@ -563,8 +563,8 @@ class ShotSolver(
         var current = bestTrace ?: return null
 
         // Multi-scale golden-section / local step narrowing for deterministic fast convergence
-        var step = 0.04f
-        repeat(9) {
+        var step = 0.032f
+        repeat(12) {
             val left = traceThreeRailSequence(cueStart, ghost, rails, bestAngle - step, spinPreset, radius)
             val right = traceThreeRailSequence(cueStart, ghost, rails, bestAngle + step, spinPreset, radius)
             when {
@@ -578,7 +578,7 @@ class ShotSolver(
                 }
             }
             step *= 0.5f
-            if (current.endError < 0.004f) return current
+            if (current.endError < 0.0015f) return current
         }
         return current
     }
@@ -771,8 +771,19 @@ class ShotSolver(
 
     private fun estimatePower(totalDist: Float, bounces: Int, spin: SpinPreset): Float {
         val reqSpeed = BallCollisionModel.requiredLaunchSpeed(totalDist, bounces, spin)
-        return ((reqSpeed - BallCollisionModel.MIN_INITIAL_SPEED) /
+        return speedToPower01(reqSpeed)
+    }
+
+    /**
+     * Exact quadratic inverse of BallCollisionModel.powerToSpeed():
+     * curved = 0.25*p + 0.75*p^2
+     */
+    private fun speedToPower01(targetSpeed: Float): Float {
+        val frac = ((targetSpeed - BallCollisionModel.MIN_INITIAL_SPEED) /
             (BallCollisionModel.MAX_INITIAL_SPEED - BallCollisionModel.MIN_INITIAL_SPEED))
-            .coerceIn(0.20f, 1.0f)
+            .coerceIn(0f, 1f)
+        val disc = (0.0625f + 3f * frac).coerceAtLeast(0f)
+        val p = (-0.25f + kotlin.math.sqrt(disc)) / 1.5f
+        return p.coerceIn(0.20f, 1.0f)
     }
 }

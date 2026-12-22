@@ -208,26 +208,47 @@ class TableDetector {
             if (x !in 0 until w) return 0f
             val y0 = (outerT + spanH * 0.18f).toInt().coerceIn(0, h - 1)
             val y1 = (outerT + spanH * 0.40f).toInt().coerceIn(y0 + 1, h - 1)
-            var sum = 0f; var n = 0
+            var cleanSum = 0f; var cleanN = 0
+            var rawSum = 0f; var rawN = 0
             var y = y0
             while (y <= y1) {
-                sum += ColorMath.green(frame.pixels[y * w + x])
-                n++; y += 2
+                val px = frame.pixels[y * w + x]
+                val g = ColorMath.green(px).toFloat()
+                rawSum += g; rawN++
+                // Exclude our own cyan-green #26C48E overlay border stroke (B - R >> 0)
+                if (ColorMath.blue(px) - ColorMath.red(px) <= 12) {
+                    cleanSum += g; cleanN++
+                }
+                y += 2
             }
-            return if (n > 0) sum / n else 0f
+            return when {
+                cleanN >= max(2, rawN / 3) -> cleanSum / cleanN
+                rawN > 0 -> rawSum / rawN
+                else -> 0f
+            }
         }
 
         fun avgGreenAtRow(y: Int): Float {
             if (y !in 0 until h) return 0f
             val x0 = (outerL + spanW * 0.25f).toInt().coerceIn(0, w - 1)
             val x1 = (outerL + spanW * 0.75f).toInt().coerceIn(x0 + 1, w - 1)
-            var sum = 0f; var n = 0
+            var cleanSum = 0f; var cleanN = 0
+            var rawSum = 0f; var rawN = 0
             var x = x0
             while (x <= x1) {
-                sum += ColorMath.green(frame.pixels[y * w + x])
-                n++; x += 2
+                val px = frame.pixels[y * w + x]
+                val g = ColorMath.green(px).toFloat()
+                rawSum += g; rawN++
+                if (ColorMath.blue(px) - ColorMath.red(px) <= 12) {
+                    cleanSum += g; cleanN++
+                }
+                x += 2
             }
-            return if (n > 0) sum / n else 0f
+            return when {
+                cleanN >= max(2, rawN / 3) -> cleanSum / cleanN
+                rawN > 0 -> rawSum / rawN
+                else -> 0f
+            }
         }
 
         fun findInnerShadowEdge(
@@ -284,9 +305,10 @@ class TableDetector {
                     break
                 }
             }
-            // Calibrated video offset (273d5778.mp4): inner cushion nose sits 0.0028 * spanW inward of 50% bevel drop
+            // Calibrated video offset (273d5778.mp4): inner cushion nose sits 0.0028 * spanW inward of 50% bevel drop.
+            // Add +0.5f pixel-center offset so downsampled coordinates map to true full-res centers instead of -1 px left/up.
             val inwardOffsetPx = spanW * 0.0028f
-            return (edgePos + inwardStep * inwardOffsetPx).coerceIn(0f, maxValid.toFloat())
+            return (edgePos + 0.5f + inwardStep * inwardOffsetPx).coerceIn(0f, maxValid.toFloat())
         }
 
         val noseL = findInnerShadowEdge(outerL..(outerL + maxSearchX).coerceAtMost(w - 1), ::avgGreenAtCol, +1, w - 1, fallback.leftPx)
