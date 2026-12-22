@@ -104,6 +104,7 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
     private var lastValidPreShotAlignment: AimAlignmentResult? = null
     private var lastValidPreShotLabel: String = "C1"
     private var lastShotAudit: LastShotAudit? = null
+    private var consecutiveAlignMisses = 0
     private var alignCheckEnabled = true
     private var motionInProgress = false
     private var captureJob: Job? = null
@@ -417,7 +418,7 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
         alignJob?.cancel()
         alignJob = scope.launch {
             while (isActive) {
-                delay(320L)
+                delay(120L)
                 if (alignCheckEnabled && !isScanning && !motionInProgress && currentSettings.showGuidelines) {
                     performAlignmentCheck()
                 }
@@ -430,6 +431,7 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
         val sol = activeValidSolution() ?: run {
             if (currentAlignment != null) {
                 currentAlignment = null
+                consecutiveAlignMisses = 0
                 renderViewsOnly()
             }
             return
@@ -445,12 +447,26 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
             aimLineDetector.detectAndCompare(frame, rawBounds, sol.cueStart, firstAimPoint, screenScaleX)
         }
         if (det != null) {
+            consecutiveAlignMisses = 0
             lastValidPreShotAlignment = det
             lastValidPreShotLabel = aimLabel
-        }
-        if (det != currentAlignment) {
-            currentAlignment = det
-            renderViewsOnly()
+            val prev = currentAlignment
+            // Update only when value meaningfully changed (>= 0.05° or status change) to avoid flicker
+            if (prev == null ||
+                kotlin.math.abs(det.deltaDeg - prev.deltaDeg) >= 0.05f ||
+                kotlin.math.abs(det.lateralErrorPx - prev.lateralErrorPx) >= 0.2f ||
+                det.status != prev.status
+            ) {
+                currentAlignment = det
+                renderViewsOnly()
+            }
+        } else {
+            // Debounce transient missed frames so the panel readout stays rock-solid instead of flickering
+            consecutiveAlignMisses++
+            if (consecutiveAlignMisses >= 6 && currentAlignment != null) {
+                currentAlignment = null
+                renderViewsOnly()
+            }
         }
     }
 

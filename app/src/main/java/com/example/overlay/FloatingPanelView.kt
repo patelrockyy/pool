@@ -60,7 +60,7 @@ class FloatingPanelView(
     private val ballRow: LinearLayout
     private val pocketButtons = mutableMapOf<PocketId, TextView>()
     private val btnShotDropdown: TextView
-    private val btnSpinDropdown: TextView
+    private val spinButtons = mutableMapOf<SpinPreset, TextView>()
     private val optionsDrawer: LinearLayout
     private val btnOptions: TextView
     private val btnShowHide: TextView
@@ -71,6 +71,7 @@ class FloatingPanelView(
 
     private var optionsExpanded = false
     private var activeDropdown: PopupWindow? = null
+    private var lastBallRowKey: String = ""
     private var suggestedPocket: PocketId? = null
     private var suggestNormalFallback: Boolean = false
     private var dragStartX = 0f
@@ -226,21 +227,29 @@ class FloatingPanelView(
         }
         addView(pRow)
 
-        // Row 4 (22dp): Compact dropdown menus for Shot Type & Spin (Pockets remain directly visible above)
+        // Row 4 (22dp): Shot dropdown on left + inline 5 discrete spin buttons (N/L/R/T/B) on right
         val ssRow = LinearLayout(context).apply {
             orientation = HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(22))
         }
-        btnShotDropdown = makeGridButton("Shot: Normal ▾", weight = 1f) {
+        btnShotDropdown = makeGridButton("Shot: Normal ▾", weight = 2.6f) {
             showShotTypeDropdown()
         }
-        btnSpinDropdown = makeGridButton("Spin: N ▾", weight = 1f) {
-            showSpinDropdown()
-        }
         ssRow.addView(btnShotDropdown)
-        ssRow.addView(makeSpacer(4))
-        ssRow.addView(btnSpinDropdown)
+        ssRow.addView(View(context).apply {
+            setBackgroundColor(Color.argb(90, 148, 163, 184))
+            layoutParams = LayoutParams(dp(1), dp(14)).apply {
+                leftMargin = dp(4)
+                rightMargin = dp(4)
+            }
+        })
+        SpinPreset.entries.forEachIndexed { i, sp ->
+            if (i > 0) ssRow.addView(makeSpacer(2))
+            val btn = makeGridButton(sp.shortCode, weight = 0.85f) { callbacks.onSpinSelected(sp) }
+            spinButtons[sp] = btn
+            ssRow.addView(btn)
+        }
         addView(ssRow)
 
         // Collapsible Row 5 (hidden by default so panel stays ~99dp tall!)
@@ -355,32 +364,32 @@ class FloatingPanelView(
                 if (lastShotAudit != null) {
                     val absDeg = kotlin.math.abs(lastShotAudit.deltaDeg)
                     val dir = if (lastShotAudit.deltaDeg >= 0f) "↻" else "↺"
+                    statusLabel.typeface = Typeface.MONOSPACE
                     statusLabel.text = "LAST $dir${"%.1f".format(absDeg)}°/${"%.1f".format(lastShotAudit.lateralErrorPx)}px (${lastShotAudit.targetLabel})"
-                    statusLabel.setTextColor(
-                        when (lastShotAudit.status) {
-                            AlignmentStatus.LOCKED -> cEmerald
-                            AlignmentStatus.CLOSE -> cAmber
-                            AlignmentStatus.OFF -> cCoral
-                        }
-                    )
+                    statusLabel.setTextColor(if (absDeg < 1.0f) cEmerald else cAmber)
                 } else {
+                    statusLabel.typeface = Typeface.DEFAULT_BOLD
                     statusLabel.text = "$mode • Moving (frozen)"
                     statusLabel.setTextColor(cAmber)
                 }
             }
             !tableDetected -> {
+                statusLabel.typeface = Typeface.DEFAULT_BOLD
                 statusLabel.text = "$mode • No table — tap AIM"
                 statusLabel.setTextColor(cCoral)
             }
             !hasCue && objectBalls.isEmpty() -> {
+                statusLabel.typeface = Typeface.DEFAULT_BOLD
                 statusLabel.text = "$mode • Table OK • 0 balls"
                 statusLabel.setTextColor(cAmber)
             }
             !hasCue -> {
+                statusLabel.typeface = Typeface.DEFAULT_BOLD
                 statusLabel.text = "$mode • No cue (${objectBalls.size}b) — AIM"
                 statusLabel.setTextColor(cAmber)
             }
             selectedTargetBallId == null -> {
+                statusLabel.typeface = Typeface.DEFAULT_BOLD
                 statusLabel.text = "$mode • Tap #ball (${objectBalls.size})"
                 statusLabel.setTextColor(cGold)
             }
@@ -393,21 +402,13 @@ class FloatingPanelView(
                 } else ""
                 if (alignmentResult != null) {
                     val absDeg = kotlin.math.abs(alignmentResult.deltaDeg)
+                    val dir = if (alignmentResult.deltaDeg >= 0f) "↻" else "↺"
                     val pxStr = "%.1f".format(alignmentResult.lateralErrorPx)
-                    val alignTag = when (alignmentResult.status) {
-                        AlignmentStatus.LOCKED -> "LOCK ${"%.1f".format(absDeg)}°/${pxStr}px"
-                        AlignmentStatus.CLOSE -> "${if (alignmentResult.deltaDeg >= 0f) "↻" else "↺"}${"%.1f".format(absDeg)}°/${pxStr}px"
-                        AlignmentStatus.OFF -> "${if (alignmentResult.deltaDeg >= 0f) "↻" else "↺"}${"%.1f".format(absDeg)}°/${pxStr}px"
-                    }
-                    statusLabel.text = "$alignTag • #${solution.targetBall.id}→${solution.requestedPocket.shortCode}$pwrText"
-                    statusLabel.setTextColor(
-                        when (alignmentResult.status) {
-                            AlignmentStatus.LOCKED -> cEmerald
-                            AlignmentStatus.CLOSE -> cAmber
-                            AlignmentStatus.OFF -> cCoral
-                        }
-                    )
+                    statusLabel.typeface = Typeface.MONOSPACE
+                    statusLabel.text = "$dir${"%.1f".format(absDeg)}° (${pxStr}px) • #${solution.targetBall.id}→${solution.requestedPocket.shortCode}$pwrText"
+                    statusLabel.setTextColor(if (absDeg < 1.0f) cEmerald else cAmber)
                 } else {
+                    statusLabel.typeface = Typeface.DEFAULT_BOLD
                     statusLabel.text = "#${solution.targetBall.id}→${solution.requestedPocket.shortCode}$railText ${"%.0f".format(solution.cutAngleDeg)}°$pwrText"
                     statusLabel.setTextColor(cEmerald)
                 }
@@ -426,38 +427,42 @@ class FloatingPanelView(
             }
         }
 
-        // Rebuild compact ball selector chips
-        ballRow.removeAllViews()
-        if (objectBalls.isEmpty()) {
-            ballRow.addView(TextView(context).apply {
-                text = if (!tableDetected) "Park panel above table & tap AIM" else "No object balls found — tap AIM"
-                setTextColor(Color.argb(160, 203, 213, 225))
-                setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
-                includeFontPadding = false
-                setPadding(dp(2), 0, dp(2), 0)
-            })
-        } else {
-            objectBalls.forEachIndexed { idx, ball ->
-                if (idx > 0) ballRow.addView(makeSpacer(4))
-                val selected = ball.id == selectedTargetBallId
-                val chip = TextView(context).apply {
-                    text = "#${ball.id}"
-                    setTextColor(if (selected) Color.BLACK else Color.WHITE)
-                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
-                    typeface = Typeface.DEFAULT_BOLD
+        // Rebuild compact ball selector chips ONLY when the ball list, table state, or selection changes
+        val newBallRowKey = "$tableDetected|$selectedTargetBallId|${objectBalls.joinToString(",") { "${it.id}:${it.colorArgb}" }}"
+        if (newBallRowKey != lastBallRowKey) {
+            lastBallRowKey = newBallRowKey
+            ballRow.removeAllViews()
+            if (objectBalls.isEmpty()) {
+                ballRow.addView(TextView(context).apply {
+                    text = if (!tableDetected) "Park panel above table & tap AIM" else "No object balls found — tap AIM"
+                    setTextColor(Color.argb(160, 203, 213, 225))
+                    setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
                     includeFontPadding = false
-                    gravity = Gravity.CENTER
-                    setPadding(dp(8), 0, dp(8), 0)
-                    layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, dp(20))
-                    background = roundedBg(
-                        if (selected) cGold else ball.colorArgb,
-                        dp(999).toFloat(),
-                        if (selected) Color.WHITE else Color.argb(150, 255, 255, 255),
-                        if (selected) dp(2) else dp(1)
-                    )
-                    setOnClickListener { callbacks.onTargetBallSelected(ball.id) }
+                    setPadding(dp(2), 0, dp(2), 0)
+                })
+            } else {
+                objectBalls.forEachIndexed { idx, ball ->
+                    if (idx > 0) ballRow.addView(makeSpacer(4))
+                    val selected = ball.id == selectedTargetBallId
+                    val chip = TextView(context).apply {
+                        text = "#${ball.id}"
+                        setTextColor(if (selected) Color.BLACK else Color.WHITE)
+                        setTextSize(TypedValue.COMPLEX_UNIT_SP, 10f)
+                        typeface = Typeface.DEFAULT_BOLD
+                        includeFontPadding = false
+                        gravity = Gravity.CENTER
+                        setPadding(dp(8), 0, dp(8), 0)
+                        layoutParams = LayoutParams(LayoutParams.WRAP_CONTENT, dp(20))
+                        background = roundedBg(
+                            if (selected) cGold else ball.colorArgb,
+                            dp(999).toFloat(),
+                            if (selected) Color.WHITE else Color.argb(150, 255, 255, 255),
+                            if (selected) dp(2) else dp(1)
+                        )
+                        setOnClickListener { callbacks.onTargetBallSelected(ball.id) }
+                    }
+                    ballRow.addView(chip)
                 }
-                ballRow.addView(chip)
             }
         }
 
@@ -490,17 +495,17 @@ class FloatingPanelView(
         )
         btnShotDropdown.setTextColor(if (nonNormalShot) Color.BLACK else Color.WHITE)
 
-        // Update Spin dropdown pill
-        lastSpinPreset = settings.selectedSpin
-        val hasSpin = settings.selectedSpin != SpinPreset.SPIN_NONE
-        btnSpinDropdown.text = "Spin: ${settings.selectedSpin.shortCode} ▾"
-        btnSpinDropdown.background = roundedBg(
-            if (hasSpin) cGold else cSurface,
-            dp(6).toFloat(),
-            if (hasSpin) Color.TRANSPARENT else Color.argb(110, 250, 204, 21),
-            if (hasSpin) 0 else dp(1)
-        )
-        btnSpinDropdown.setTextColor(if (hasSpin) Color.BLACK else Color.WHITE)
+        // Update inline Spin pills
+        spinButtons.forEach { (sp, tv) ->
+            val sel = sp == settings.selectedSpin
+            tv.background = roundedBg(
+                if (sel) cGold else cSurface,
+                dp(6).toFloat(),
+                Color.TRANSPARENT,
+                0
+            )
+            tv.setTextColor(if (sel) Color.BLACK else Color.WHITE)
+        }
 
         btnShowHide.text = if (settings.showGuidelines) "Lines: ON" else "Lines: OFF"
         btnShowHide.background = roundedBg(if (settings.showGuidelines) cEmerald else cSurface, dp(6).toFloat(), Color.TRANSPARENT, 0)
@@ -561,7 +566,6 @@ class FloatingPanelView(
     }
 
     private var lastShotType: ShotType = ShotType.NORMAL
-    private var lastSpinPreset: SpinPreset = SpinPreset.SPIN_NONE
 
     private fun showShotTypeDropdown() {
         val items = ShotType.entries.map { it.label }
@@ -572,18 +576,6 @@ class FloatingPanelView(
             accentColor = cAccent
         ) { idx ->
             ShotType.entries.getOrNull(idx)?.let { callbacks.onShotTypeSelected(it) }
-        }
-    }
-
-    private fun showSpinDropdown() {
-        val items = SpinPreset.entries.map { "${it.shortCode} — ${it.label}" }
-        showDarkDropdown(
-            anchor = btnSpinDropdown,
-            items = items,
-            selectedIndex = SpinPreset.entries.indexOf(lastSpinPreset),
-            accentColor = cGold
-        ) { idx ->
-            SpinPreset.entries.getOrNull(idx)?.let { callbacks.onSpinSelected(it) }
         }
     }
 
