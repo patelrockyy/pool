@@ -153,7 +153,22 @@ class BallDetector {
 
                 val coarseCx = sumX / count
                 val coarseCy = sumY / count
-                val (centerX, centerY) = refineBallCenter(frame, coarseCx, coarseCy, expectedRadiusPx * 1.12f, hsv)
+                // Preliminary un-eroded color sample to tell cue/colored balls apart from dark 8-ball before shadow-free refinement
+                val preStats = sampleDiscColors(frame, coarseCx, coarseCy, expectedRadiusPx * 0.85f, hsv)
+                val preWhiteRatio = if (preStats.total > 0) preStats.white.toFloat() / preStats.total else 0f
+                val preChromRatio = if (preStats.total > 0) preStats.chrom.toFloat() / preStats.total else 0f
+                val preDarkRatio = if (preStats.total > 0) preStats.dark.toFloat() / preStats.total else 0f
+                val isLikelyCue = preWhiteRatio >= 0.34f && preChromRatio <= 0.38f
+                val isLikelyDark = preDarkRatio > 0.50f
+                val (centerX, centerY) = refineBallCenter(
+                    frame = frame,
+                    coarseCx = coarseCx,
+                    coarseCy = coarseCy,
+                    searchRadiusPx = expectedRadiusPx * (if (isLikelyCue) 1.02f else 1.12f),
+                    hsv = hsv,
+                    isCueCandidate = isLikelyCue,
+                    isDarkCandidate = isLikelyDark
+                )
                 val tablePos = bounds.screenToTable(centerX, centerY)
 
                 // Sample color ratios directly from un-eroded pixels inside expected ball radius
@@ -282,7 +297,9 @@ class BallDetector {
         coarseCx: Float,
         coarseCy: Float,
         searchRadiusPx: Float,
-        hsv: FloatArray
+        hsv: FloatArray,
+        isCueCandidate: Boolean = false,
+        isDarkCandidate: Boolean = false
     ): Pair<Float, Float> {
         val rInt = max(2, searchRadiusPx.toInt())
         val rSq = searchRadiusPx * searchRadiusPx
@@ -294,13 +311,31 @@ class BallDetector {
         var sumX = 0f
         var sumY = 0f
         var count = 0
+        var whiteMinX = Int.MAX_VALUE
+        var whiteMaxX = Int.MIN_VALUE
+        var whiteMinY = Int.MAX_VALUE
+        var whiteMaxY = Int.MIN_VALUE
+        var whiteCount = 0
+
         for (y in y0..y1) {
             val dy = y - coarseCy
             val rowOffset = y * frame.width
             for (x in x0..x1) {
                 val dx = x - coarseCx
                 if (dx * dx + dy * dy <= rSq) {
-                    if (!ColorMath.isPoolFeltColor(frame.pixels[rowOffset + x], hsv)) {
+                    val argb = frame.pixels[rowOffset + x]
+                    if (!ColorMath.isPoolFeltColor(argb, hsv)) {
+                        // Exclude dark drop shadows beneath bright/colored balls so centers never shift downward
+                        if (!isDarkCandidate && hsv[2] < 0.24f) continue
+                        // Exclude warm brown wooden cue stick pixels touching the back of the cue ball
+                        if (isCueCandidate && hsv[0] in 15f..52f && hsv[1] >= 0.20f) continue
+                        if (isCueCandidate && ColorMath.isWhitePixel(hsv)) {
+                            whiteCount++
+                            if (x < whiteMinX) whiteMinX = x
+                            if (x > whiteMaxX) whiteMaxX = x
+                            if (y < whiteMinY) whiteMinY = y
+                            if (y > whiteMaxY) whiteMaxY = y
+                        }
                         sumX += x
                         sumY += y
                         count++
@@ -309,16 +344,30 @@ class BallDetector {
             }
         }
         return if (count >= 6) {
-            val rx = sumX / count
-            val ry = sumY / count
-            // Reject outliers (e.g. if a ball touches a thick rail border or another ball)
-            if (kotlin.math.hypot(rx - coarseCx, ry - coarseCy) <= searchRadiusPx * 0.45f) {
-                rx to ry
+            var rx = sumX / count
+            var ry = sumY / count
+            // For the cue ball, if the white ferrule/stick edge slightly elongates one axis,
+            // blend gently with the symmetric white-disc midpoint for better centering.
+            if (isCueCandidate && whiteCount >= 8 && whiteMaxX > whiteMinX && whiteMaxY > whiteMinY) {
+                val midX = (whiteMinX + whiteMaxX) * 0.5f
+                val midY = (whiteMinY + whiteMaxY) * 0.5f
+                val wSpan = whiteMaxX - whiteMinX
+                val hSpan = whiteMaxY - whiteMinY
+                if (wSpan.toFloat() / max(1, hSpan) in 0.72f..1.38f) {
+                    rx = rx * 0.35f + midX * 0.65f
+                    ry = ry * 0.35f + midY * 0.65f
+                }
+            }
+            // Add +0.5f half-res pixel-center offset so downsampled coordinates match physical screen centers
+            val cxFixed = rx + 0.5f
+            val cyFixed = ry + 0.5f
+            if (kotlin.math.hypot(cxFixed - (coarseCx + 0.5f), cyFixed - (coarseCy + 0.5f)) <= searchRadiusPx * 0.45f) {
+                cxFixed to cyFixed
             } else {
-                coarseCx to coarseCy
+                (coarseCx + 0.5f) to (coarseCy + 0.5f)
             }
         } else {
-            coarseCx to coarseCy
+            (coarseCx + 0.5f) to (coarseCy + 0.5f)
         }
     }
 

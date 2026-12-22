@@ -39,6 +39,7 @@ import com.example.physics.SpinPreset
 import com.example.physics.TableScreenBounds
 import com.example.vision.AimAlignmentResult
 import com.example.vision.BallDetector
+import com.example.vision.LastShotAudit
 import com.example.vision.MotionPhase
 import com.example.vision.MotionPhaseTracker
 import com.example.vision.PlatoAimLineDetector
@@ -100,6 +101,9 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
     private var activePathIndex: Int = 0
     private var normalFallbackAvailable = false
     private var currentAlignment: AimAlignmentResult? = null
+    private var lastValidPreShotAlignment: AimAlignmentResult? = null
+    private var lastValidPreShotLabel: String = "C1"
+    private var lastShotAudit: LastShotAudit? = null
     private var alignCheckEnabled = true
     private var motionInProgress = false
     private var captureJob: Job? = null
@@ -434,9 +438,15 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
             ShotType.KICK, ShotType.EPIC -> sol.cushionContacts.firstOrNull()?.point ?: sol.ghostBall
             ShotType.NORMAL, ShotType.BANK -> sol.ghostBall
         }
+        val aimLabel = if (sol.shotType == ShotType.KICK || sol.shotType == ShotType.EPIC) "C1" else "GB"
+        val screenScaleX = captureManager.realWidthPx.toFloat() / rawBounds.frameWidthPx.coerceAtLeast(1).toFloat()
         val det = withContext(Dispatchers.Default) {
             val frame = captureManager.captureLatestFrame() ?: return@withContext null
-            aimLineDetector.detectAndCompare(frame, rawBounds, sol.cueStart, firstAimPoint)
+            aimLineDetector.detectAndCompare(frame, rawBounds, sol.cueStart, firstAimPoint, screenScaleX)
+        }
+        if (det != null) {
+            lastValidPreShotAlignment = det
+            lastValidPreShotLabel = aimLabel
         }
         if (det != currentAlignment) {
             currentAlignment = det
@@ -522,7 +532,19 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
 
         currentTableBounds = scaledBounds
         lastRawTableBounds = capturedRawBounds
+        val wasMoving = motionInProgress
         motionInProgress = currentSettings.autoDetectTable && !fromAimButton && (phase == MotionPhase.IN_PROGRESS)
+        if (motionInProgress && !wasMoving) {
+            // Freeze the exact pre-shot alignment offset the instant the shot begins
+            lastValidPreShotAlignment?.let { pre ->
+                lastShotAudit = LastShotAudit(
+                    deltaDeg = pre.deltaDeg,
+                    lateralErrorPx = pre.lateralErrorPx,
+                    status = pre.status,
+                    targetLabel = lastValidPreShotLabel
+                )
+            }
+        }
         if (motionInProgress) currentAlignment = null
 
         // Freeze guideline updates during an active shot (unless user tapped AIM explicitly)
@@ -603,6 +625,7 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
         if (currentSolution !is ShotSolution.Valid) {
             activePathIndex = 0
             currentAlignment = null
+            lastValidPreShotAlignment = null
         } else {
             val total = 1 + (currentSolution as ShotSolution.Valid).alternatePaths.size
             if (activePathIndex >= total) activePathIndex = 0
@@ -633,6 +656,7 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
             gv.requestedPocket = requestedPocket
             gv.solution = displaySol
             gv.alignmentResult = if (alignCheckEnabled) currentAlignment else null
+            gv.lastShotAudit = if (alignCheckEnabled) lastShotAudit else null
             gv.showGuidelines = currentSettings.showGuidelines
             gv.extendedGuidelines = currentSettings.extendedGuidelines
             gv.showBallIds = currentSettings.showBallIds
@@ -652,7 +676,8 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
             alignCheckEnabled = alignCheckEnabled,
             normalFallbackAvailable = normalFallbackAvailable,
             pathIndex = activePathIndex,
-            totalPaths = totalPaths
+            totalPaths = totalPaths,
+            lastShotAudit = if (alignCheckEnabled) lastShotAudit else null
         )
     }
 

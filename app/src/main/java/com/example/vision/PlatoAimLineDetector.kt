@@ -22,9 +22,18 @@ data class AimAlignmentResult(
     val targetAngleDeg: Float,
     val deltaDeg: Float, // positive => rotate clockwise (↻) to match app; negative => CCW (↺)
     val lateralErrorBallRadii: Float,
+    val lateralErrorPx: Float, // exact perpendicular miss distance at C1/Ghost in physical screen pixels
+    val targetAimPointTable: Vec2,
     val detectedRayEndTable: Vec2,
     val status: AlignmentStatus,
     val peakScore: Float
+)
+
+data class LastShotAudit(
+    val deltaDeg: Float,
+    val lateralErrorPx: Float,
+    val status: AlignmentStatus,
+    val targetLabel: String // e.g. "C1" or "GB"
 )
 
 /**
@@ -49,7 +58,8 @@ class PlatoAimLineDetector {
         frame: PixelFrame,
         bounds: TableScreenBounds,
         cuePosTable: Vec2,
-        targetAimPointTable: Vec2
+        targetAimPointTable: Vec2,
+        screenScaleX: Float = 1f
     ): AimAlignmentResult? {
         val cuePx = bounds.tableToScreen(cuePosTable)
         val targetPx = bounds.tableToScreen(targetAimPointTable)
@@ -163,6 +173,7 @@ class PlatoAimLineDetector {
         val deltaDeg = wrapAngle180(targetAngleDeg - normalizedDetDeg)
         val lateralErrTable = kotlin.math.abs(sin(Math.toRadians(deltaDeg.toDouble())).toFloat()) * segLenTable
         val lateralErrR = lateralErrTable / TableGeometry.BALL_RADIUS
+        val lateralErrPx = lateralErrTable * bounds.widthPx * screenScaleX.coerceAtLeast(0.5f)
 
         val status = when {
             abs(deltaDeg) <= LOCKED_MAX_DEG && lateralErrR <= LOCKED_MAX_ERR_R -> AlignmentStatus.LOCKED
@@ -184,6 +195,8 @@ class PlatoAimLineDetector {
             targetAngleDeg = targetAngleDeg,
             deltaDeg = deltaDeg,
             lateralErrorBallRadii = lateralErrR,
+            lateralErrorPx = lateralErrPx,
+            targetAimPointTable = targetAimPointTable,
             detectedRayEndTable = detEnd,
             status = status,
             peakScore = refinedScore

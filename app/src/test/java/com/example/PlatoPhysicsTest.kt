@@ -827,4 +827,86 @@ class PlatoPhysicsTest {
         assertNotNull("Table should be detected", bounds)
         assertTrue("Right bound (${bounds!!.rightPx}) must stay anchored on real shadow trough (~438–439), not overlay stroke", bounds.rightPx in 436.0f..440.0f)
     }
+
+    @Test
+    fun `ball detector keeps cue center aligned despite attached brown stick and dark shadow`() {
+        val w = 540
+        val h = 1170
+        val felt = ColorMath.packArgb(255, 58, 148, 66)
+        val white = ColorMath.packArgb(255, 248, 250, 252)
+        val stick = ColorMath.packArgb(255, 178, 122, 68)
+        val shadow = ColorMath.packArgb(255, 22, 34, 24)
+        val px = IntArray(w * h) { felt }
+        val bounds = TableScreenBounds(100f, 280f, 440f, 954f, w, h)
+
+        val trueCx = 300
+        val trueCy = 620
+        val r = 9
+        // Drop shadow underneath cue ball
+        for (y in (trueCy + 2)..(trueCy + r + 3)) {
+            for (x in (trueCx - r)..(trueCx + r)) {
+                if ((x - trueCx) * (x - trueCx) + (y - (trueCy + 4)) * (y - (trueCy + 4)) <= r * r) {
+                    px[y * w + x] = shadow
+                }
+            }
+        }
+        // Realistic half-res wooden cue stick tip protruding right (3px thick = 6px full-res)
+        for (y in (trueCy - 1)..(trueCy + 1)) {
+            for (x in (trueCx + r - 1)..(trueCx + 50)) {
+                px[y * w + x] = stick
+            }
+        }
+        // Pure white cue ball disc
+        for (y in (trueCy - r)..(trueCy + r)) {
+            for (x in (trueCx - r)..(trueCx + r)) {
+                if ((x - trueCx) * (x - trueCx) + (y - trueCy) * (y - trueCy) <= r * r) {
+                    px[y * w + x] = white
+                }
+            }
+        }
+
+        val balls = BallDetector().detectBalls(PixelFrame(w, h, px), bounds, GameMode.EIGHT_BALL)
+        val cue = balls.firstOrNull { it.id == 0 }
+        assertNotNull("Cue ball must be detected, got=$balls", cue)
+        val cueScreen = bounds.tableToScreen(cue!!.position)
+        assertEquals("Cue X must not be pulled right by cue stick", trueCx + 0.5f, cueScreen.x, 1.1f)
+        assertEquals("Cue Y must not be pulled down by shadow", trueCy + 0.5f, cueScreen.y, 1.1f)
+    }
+
+    @Test
+    fun `aim line detector reports exact full-screen lateralErrorPx using screenScaleX`() {
+        val w = 360
+        val h = 760
+        val felt = ColorMath.packArgb(255, 62, 152, 68)
+        val white = ColorMath.packArgb(255, 242, 246, 238)
+        val px = IntArray(w * h) { felt }
+        val bounds = TableScreenBounds(60f, 140f, 300f, 616f, w, h)
+        val cuePx = Vec2(160f, 440f)
+        val detRad = Math.toRadians(-30.0)
+        val dx = kotlin.math.cos(detRad).toFloat()
+        val dy = kotlin.math.sin(detRad).toFloat()
+        for (d in 8..130) {
+            val x = (cuePx.x + dx * d).toInt()
+            val y = (cuePx.y + dy * d).toInt()
+            if (x in 61..299 && y in 141..615) {
+                px[y * w + x] = white
+                px[y * w + (x + 1).coerceAtMost(299)] = white
+            }
+        }
+        val tgtRad = Math.toRadians(-27.0) // 3° off
+        val targetPx = Vec2(
+            cuePx.x + kotlin.math.cos(tgtRad).toFloat() * 100f,
+            cuePx.y + kotlin.math.sin(tgtRad).toFloat() * 100f
+        )
+        val res = com.example.vision.PlatoAimLineDetector().detectAndCompare(
+            PixelFrame(w, h, px),
+            bounds,
+            bounds.screenToTable(cuePx.x, cuePx.y),
+            bounds.screenToTable(targetPx.x, targetPx.y),
+            screenScaleX = 2.0f
+        )
+        assertNotNull("Expected alignment result", res)
+        // 100 half-res px * 2x scale * sin(3°) = ~10.47 full-screen px
+        assertEquals("Expected ~10.5 full-screen px lateral error", 10.47f, res!!.lateralErrorPx, 2.0f)
+    }
 }

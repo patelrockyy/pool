@@ -23,6 +23,7 @@ import com.example.physics.ShotType
 import com.example.physics.SpinPreset
 import com.example.vision.AimAlignmentResult
 import com.example.vision.AlignmentStatus
+import com.example.vision.LastShotAudit
 
 interface FloatingPanelCallbacks {
     fun onDragBy(dxPx: Int, dyPx: Int)
@@ -313,7 +314,8 @@ class FloatingPanelView(
         alignCheckEnabled: Boolean = true,
         normalFallbackAvailable: Boolean = false,
         pathIndex: Int = 0,
-        totalPaths: Int = 1
+        totalPaths: Int = 1,
+        lastShotAudit: LastShotAudit? = null
     ) {
         val objectBalls = balls.filter { it.id != 0 }
         val hasCue = balls.any { it.id == 0 }
@@ -350,8 +352,21 @@ class FloatingPanelView(
 
         when {
             motionInProgress -> {
-                statusLabel.text = "$mode • Moving (frozen)"
-                statusLabel.setTextColor(cAmber)
+                if (lastShotAudit != null) {
+                    val absDeg = kotlin.math.abs(lastShotAudit.deltaDeg)
+                    val dir = if (lastShotAudit.deltaDeg >= 0f) "↻" else "↺"
+                    statusLabel.text = "LAST $dir${"%.1f".format(absDeg)}°/${"%.1f".format(lastShotAudit.lateralErrorPx)}px (${lastShotAudit.targetLabel})"
+                    statusLabel.setTextColor(
+                        when (lastShotAudit.status) {
+                            AlignmentStatus.LOCKED -> cEmerald
+                            AlignmentStatus.CLOSE -> cAmber
+                            AlignmentStatus.OFF -> cCoral
+                        }
+                    )
+                } else {
+                    statusLabel.text = "$mode • Moving (frozen)"
+                    statusLabel.setTextColor(cAmber)
+                }
             }
             !tableDetected -> {
                 statusLabel.text = "$mode • No table — tap AIM"
@@ -378,10 +393,11 @@ class FloatingPanelView(
                 } else ""
                 if (alignmentResult != null) {
                     val absDeg = kotlin.math.abs(alignmentResult.deltaDeg)
+                    val pxStr = "%.1f".format(alignmentResult.lateralErrorPx)
                     val alignTag = when (alignmentResult.status) {
-                        AlignmentStatus.LOCKED -> "LOCK ${"%.1f".format(absDeg)}°"
-                        AlignmentStatus.CLOSE -> "${if (alignmentResult.deltaDeg >= 0f) "↻" else "↺"}${"%.1f".format(absDeg)}°"
-                        AlignmentStatus.OFF -> "${if (alignmentResult.deltaDeg >= 0f) "↻" else "↺"}${"%.1f".format(absDeg)}°"
+                        AlignmentStatus.LOCKED -> "LOCK ${"%.1f".format(absDeg)}°/${pxStr}px"
+                        AlignmentStatus.CLOSE -> "${if (alignmentResult.deltaDeg >= 0f) "↻" else "↺"}${"%.1f".format(absDeg)}°/${pxStr}px"
+                        AlignmentStatus.OFF -> "${if (alignmentResult.deltaDeg >= 0f) "↻" else "↺"}${"%.1f".format(absDeg)}°/${pxStr}px"
                     }
                     statusLabel.text = "$alignTag • #${solution.targetBall.id}→${solution.requestedPocket.shortCode}$pwrText"
                     statusLabel.setTextColor(

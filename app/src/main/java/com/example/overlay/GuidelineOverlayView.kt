@@ -5,6 +5,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.view.View
 import com.example.physics.DetectedBall
@@ -16,6 +17,11 @@ import com.example.physics.TableScreenBounds
 import com.example.physics.Vec2
 import com.example.vision.AimAlignmentResult
 import com.example.vision.AlignmentStatus
+import com.example.vision.LastShotAudit
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 
 /**
  * Fullscreen touch-passthrough overlay view drawing guidelines in 1:1 raw physical screen coordinates.
@@ -42,6 +48,9 @@ class GuidelineOverlayView(context: Context) : View(context) {
     var alignmentResult: AimAlignmentResult? = null
         set(value) { field = value; invalidate() }
 
+    var lastShotAudit: LastShotAudit? = null
+        set(value) { field = value; invalidate() }
+
     var showGuidelines: Boolean = true
         set(value) { field = value; invalidate() }
 
@@ -59,6 +68,31 @@ class GuidelineOverlayView(context: Context) : View(context) {
 
     private val screenLoc = IntArray(2)
     private val rectF = RectF()
+    private val loupeClipPath = Path()
+
+    private val loupeBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.argb(232, 12, 16, 26)
+    }
+
+    private val loupeRailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3.5f
+        color = Color.argb(220, 38, 196, 142)
+    }
+
+    private val loupeCrossPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 1.6f
+        color = Color.argb(130, 226, 232, 240)
+    }
+
+    private val loupeErrorBarPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 3.0f
+        strokeCap = Paint.Cap.ROUND
+        color = Color.argb(255, 250, 204, 21)
+    }
 
     private val tableFramePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -425,6 +459,189 @@ class GuidelineOverlayView(context: Context) : View(context) {
             labelTextPaint.color = Color.WHITE
             labelTextPaint.textSize = 16f
             canvas.drawText(label, labelX, labelY + 5f, labelTextPaint)
+        }
+
+        // 5. Read-only 3.5x zoomed Alignment Loupe centered on C1 (Kick/Epic) or Ghost Ball (Normal/Bank)
+        if (align != null) {
+            drawAlignmentLoupe(canvas, bounds, sol, align, ballRadPx, alphaScale)
+        }
+    }
+
+    /**
+     * Renders a crisp read-only magnifying loupe in an open side of the table away from the target
+     * contact circle, showing the app's exact target ring, rail line, Plato's live detected ray,
+     * perpendicular error bar, exact °/px error, and last pre-shot release audit.
+     */
+    private fun drawAlignmentLoupe(
+        canvas: Canvas,
+        bounds: TableScreenBounds,
+        sol: ShotSolution.Valid,
+        align: AimAlignmentResult,
+        ballRadPx: Float,
+        alphaScale: Int
+    ) {
+        val isCushionShot = sol.shotType == ShotType.KICK || sol.shotType == ShotType.EPIC
+        val targetPtTable = align.targetAimPointTable
+        val targetPt = bounds.tableToScreen(targetPtTable)
+        val cuePt = bounds.tableToScreen(sol.cueStart)
+        val label = if (isCushionShot) "C1" else "GB"
+        val cushionEdge = if (isCushionShot) sol.cushionContacts.firstOrNull()?.edge else null
+
+        val loupeR = (bounds.widthPx * 0.145f).coerceIn(58f, 98f)
+        val zoom = 3.4f
+        val margin = loupeR + 14f
+
+        // Choose open horizontal side opposite target point so the loupe never covers C1 or cue ball
+        val tableMidX = (bounds.leftPx + bounds.rightPx) * 0.5f
+        val tableMidY = (bounds.topPx + bounds.bottomPx) * 0.5f
+        val cx = if (targetPt.x < tableMidX) {
+            (bounds.rightPx - margin).coerceAtLeast(tableMidX + loupeR * 0.4f)
+        } else {
+            (bounds.leftPx + margin).coerceAtMost(tableMidX - loupeR * 0.4f)
+        }
+        val cy = if (targetPt.y < tableMidY) {
+            (bounds.bottomPx - loupeR - 58f).coerceAtLeast(tableMidY + loupeR * 0.5f)
+        } else {
+            (bounds.topPx + loupeR + 26f).coerceAtMost(tableMidY - loupeR * 0.5f)
+        }
+
+        val statusColor = when (align.status) {
+            AlignmentStatus.LOCKED -> Color.argb(alphaScale, 34, 197, 94)
+            AlignmentStatus.CLOSE -> Color.argb(alphaScale, 251, 191, 36)
+            AlignmentStatus.OFF -> Color.argb(alphaScale, 251, 113, 133)
+        }
+
+        // Background disc
+        loupeBgPaint.alpha = (alphaScale * 0.90f).toInt()
+        canvas.drawCircle(cx, cy, loupeR, loupeBgPaint)
+
+        // Clip interior of magnifying loupe
+        loupeClipPath.reset()
+        loupeClipPath.addCircle(cx, cy, loupeR - 2f, Path.Direction.CW)
+        canvas.save()
+        canvas.clipPath(loupeClipPath)
+
+        // Subtle center crosshair over exact target center
+        loupeCrossPaint.alpha = (alphaScale * 0.45f).toInt()
+        canvas.drawLine(cx - loupeR, cy, cx + loupeR, cy, loupeCrossPaint)
+        canvas.drawLine(cx, cy - loupeR, cx, cy + loupeR, loupeCrossPaint)
+
+        // Draw magnified rail cushion wall line if zoomed onto C1
+        if (cushionEdge != null) {
+            val zoomedBallR = ballRadPx * zoom
+            val nx = cushionEdge.inwardNormal.x
+            val ny = cushionEdge.inwardNormal.y
+            val tx = -ny
+            val ty = nx
+            // Wall sits 1 zoomed ball radius outward from C1 center
+            val wx = cx - nx * zoomedBallR
+            val wy = cy - ny * zoomedBallR
+            loupeRailPaint.alpha = alphaScale
+            canvas.drawLine(wx - tx * loupeR * 1.4f, wy - ty * loupeR * 1.4f, wx + tx * loupeR * 1.4f, wy + ty * loupeR * 1.4f, loupeRailPaint)
+        }
+
+        // Draw app target ray (cyan) passing straight through center (cx, cy)
+        val tRad = Math.toRadians(align.targetAngleDeg.toDouble())
+        val tdx = cos(tRad).toFloat()
+        val tdy = sin(tRad).toFloat()
+        val prevCueW = cueLinePaint.strokeWidth
+        cueLinePaint.strokeWidth = 2.6f
+        cueLinePaint.alpha = (alphaScale * 0.92f).toInt()
+        canvas.drawLine(cx - tdx * loupeR * 1.2f, cy - tdy * loupeR * 1.2f, cx + tdx * loupeR * 1.2f, cy + tdy * loupeR * 1.2f, cueLinePaint)
+        cueLinePaint.strokeWidth = prevCueW
+
+        // Draw Plato's live detected ray relative to (cx, cy) at real zoomed perpendicular offset
+        val dRad = Math.toRadians(align.detectedAngleDeg.toDouble())
+        val ddx = cos(dRad).toFloat()
+        val ddy = sin(dRad).toFloat()
+        val segLenScreenPx = hypot(targetPt.x - cuePt.x, targetPt.y - cuePt.y)
+        val dStartX = cx + (cuePt.x - targetPt.x) * zoom
+        val dStartY = cy + (cuePt.y - targetPt.y) * zoom
+        // Closest point on detected ray to target center (cx, cy)
+        val perpX = -ddy
+        val perpY = ddx
+        val signedOffPx = ((cx - dStartX) * perpX + (cy - dStartY) * perpY)
+        val closestX = cx - perpX * signedOffPx
+        val closestY = cy - perpY * signedOffPx
+
+        val detRayPaint = loupeErrorBarPaint
+        detRayPaint.color = statusColor
+        detRayPaint.strokeWidth = 3.2f
+        canvas.drawLine(
+            closestX - ddx * loupeR * 1.4f, closestY - ddy * loupeR * 1.4f,
+            closestX + ddx * loupeR * 1.4f, closestY + ddy * loupeR * 1.4f,
+            detRayPaint
+        )
+
+        // Draw perpendicular error gap bar between target center and Plato's live ray
+        if (segLenScreenPx > 4f && abs(signedOffPx) > 2f) {
+            detRayPaint.color = Color.argb(alphaScale, 250, 204, 21)
+            detRayPaint.strokeWidth = 2.6f
+            canvas.drawLine(cx, cy, closestX, closestY, detRayPaint)
+            ghostDotPaint.alpha = alphaScale
+            canvas.drawCircle(closestX, closestY, 4.0f, ghostDotPaint)
+        }
+
+        // Draw zoomed target circle (C1 or Ghost Ball) ring centered at (cx, cy)
+        val ringColor = if (isCushionShot) Color.argb(alphaScale, 251, 113, 133) else Color.argb(alphaScale, 56, 189, 248)
+        val prevGhostColor = ghostPaint.color
+        val prevGhostW = ghostPaint.strokeWidth
+        ghostPaint.color = ringColor
+        ghostPaint.strokeWidth = 2.8f
+        canvas.drawCircle(cx, cy, ballRadPx * zoom, ghostPaint)
+        ghostPaint.color = prevGhostColor
+        ghostPaint.strokeWidth = prevGhostW
+
+        ghostDotPaint.alpha = alphaScale
+        canvas.drawCircle(cx, cy, 4.2f, ghostDotPaint)
+        canvas.restore()
+
+        // Outer status-colored bezel ring
+        val prevBorderW = ghostPaint.strokeWidth
+        val prevBorderC = ghostPaint.color
+        ghostPaint.color = statusColor
+        ghostPaint.strokeWidth = 4.2f
+        canvas.drawCircle(cx, cy, loupeR, ghostPaint)
+        ghostPaint.strokeWidth = prevBorderW
+        ghostPaint.color = prevBorderC
+
+        // Tiny top label pill ("C1 3.4×" or "GB 3.4×")
+        val topBadge = "$label 3.4×"
+        badgeBgPaint.alpha = (alphaScale * 0.90f).toInt()
+        canvas.drawRoundRect(cx - 38f, cy - loupeR - 14f, cx + 38f, cy - loupeR + 8f, 8f, 8f, badgeBgPaint)
+        labelTextPaint.style = Paint.Style.FILL
+        labelTextPaint.color = Color.argb(alphaScale, 226, 232, 240)
+        labelTextPaint.textSize = 15f
+        canvas.drawText(topBadge, cx, cy - loupeR + 2f, labelTextPaint)
+
+        // Exact error pill directly below loupe
+        val dirSym = if (align.deltaDeg >= 0f) "↻" else "↺"
+        val errLine = if (align.status == AlignmentStatus.LOCKED) {
+            "LOCK ${"%.1f".format(abs(align.deltaDeg))}° • ${"%.1f".format(align.lateralErrorPx)}px"
+        } else {
+            "$dirSym ${"%.1f".format(abs(align.deltaDeg))}° • ${"%.1f".format(align.lateralErrorPx)}px"
+        }
+        val pillY = cy + loupeR + 6f
+        val pillHalfW = 74f
+        canvas.drawRoundRect(cx - pillHalfW, pillY, cx + pillHalfW, pillY + 24f, 8f, 8f, badgeBgPaint)
+        labelTextPaint.color = statusColor
+        labelTextPaint.textSize = 15.5f
+        canvas.drawText(errLine, cx, pillY + 17f, labelTextPaint)
+
+        // Optional saved pre-shot audit directly underneath
+        val audit = lastShotAudit
+        if (audit != null) {
+            val aDir = if (audit.deltaDeg >= 0f) "↻" else "↺"
+            val aText = "LAST $aDir${"%.1f".format(abs(audit.deltaDeg))}°/${"%.1f".format(audit.lateralErrorPx)}px"
+            val aY = pillY + 27f
+            canvas.drawRoundRect(cx - pillHalfW, aY, cx + pillHalfW, aY + 21f, 7f, 7f, badgeBgPaint)
+            labelTextPaint.color = when (audit.status) {
+                AlignmentStatus.LOCKED -> Color.argb(alphaScale, 34, 197, 94)
+                AlignmentStatus.CLOSE -> Color.argb(alphaScale, 251, 191, 36)
+                AlignmentStatus.OFF -> Color.argb(alphaScale, 251, 113, 133)
+            }
+            labelTextPaint.textSize = 13.5f
+            canvas.drawText(aText, cx, aY + 15f, labelTextPaint)
         }
     }
 }
