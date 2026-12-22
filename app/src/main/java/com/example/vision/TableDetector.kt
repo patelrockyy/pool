@@ -252,18 +252,19 @@ class TableDetector {
             }
             if (ridgePos < 0 || bestContrast < 18f) return fallbackVal
 
-            // 2. Step INWARD from the bevel ridge to the dark inner shadow trough (where balls & Plato's circle sit!)
-            //    Pick the trough pixel closest to the bevel ridge without symmetric parabolic interpolation,
-            //    since the steep bright bevel wall always biases a symmetric parabola inward toward flat felt.
+            // 2. Step INWARD from the bevel ridge to the dark inner shadow trough to measure contrast range,
+            //    then compute the exact symmetric 50% bevel-drop crossing (immune to green overlay strokes
+            //    and top-left overhead lighting asymmetry between L/T and R/B).
             val maxInward = max(3, (spanW * 0.015f).toInt())
             val ridgeG = sample(ridgePos)
             var minPos = ridgePos
             var minG = ridgeG
-            val troughSamples = ArrayList<Pair<Int, Float>>(maxInward)
+            val profile = ArrayList<Pair<Int, Float>>(maxInward + 1)
+            profile.add(ridgePos to ridgeG)
             for (k in 1..maxInward) {
                 val p = (ridgePos + inwardStep * k).coerceIn(0, maxValid)
                 val g = sample(p)
-                troughSamples.add(p to g)
+                profile.add(p to g)
                 if (g < minG) {
                     minG = g
                     minPos = p
@@ -271,15 +272,21 @@ class TableDetector {
                     break // climbed back up onto flat green felt
                 }
             }
-            // Prefer the outermost dark trough pixel adjacent to the bevel (prevents R/B from shifting inward
-            // due to top-left overhead lighting asymmetry or faint interior overlay strokes).
-            val outerTol = if (inwardStep < 0) 12f else 4f
-            for ((p, g) in troughSamples) {
-                if (g <= minG + outerTol) {
-                    return p.toFloat()
+            if (ridgeG - minG < 18f) return fallbackVal
+            val halfG = (ridgeG + minG) * 0.5f
+            var edgePos = minPos.toFloat()
+            for (i in 0 until profile.lastIndex) {
+                val (p0, g0) = profile[i]
+                val (p1, g1) = profile[i + 1]
+                if (g0 >= halfG && g1 <= halfG && g0 > g1) {
+                    val frac = (g0 - halfG) / (g0 - g1)
+                    edgePos = p0 + (p1 - p0) * frac
+                    break
                 }
             }
-            return minPos.toFloat()
+            // Calibrated video offset (273d5778.mp4): inner cushion nose sits 0.0028 * spanW inward of 50% bevel drop
+            val inwardOffsetPx = spanW * 0.0028f
+            return (edgePos + inwardStep * inwardOffsetPx).coerceIn(0f, maxValid.toFloat())
         }
 
         val noseL = findInnerShadowEdge(outerL..(outerL + maxSearchX).coerceAtMost(w - 1), ::avgGreenAtCol, +1, w - 1, fallback.leftPx)

@@ -31,7 +31,8 @@ sealed interface ShotSolution {
         val cushionContacts: List<CushionContact>,
         val cutAngleDeg: Float,
         val totalDistance: Float,
-        val recommendedPower01: Float
+        val recommendedPower01: Float,
+        val alternatePaths: List<Valid> = emptyList()
     ) : ShotSolution
 
     data class Impossible(
@@ -160,20 +161,25 @@ class ShotSolver(
         pocket: PocketId
     ): ShotSolution.Valid? {
         val minDist = cue.radius + target.radius
+        val obsClearance = minDist * 1.04f
         val aimTarget = TableGeometry.pocketAimTarget(target.position, pocket, target.radius)
         val tpDir = (aimTarget - target.position).normalized()
         val ghost = target.position - tpDir * minDist
         if (!isInsidePlayable(ghost, cue.radius)) return null
+        if (isPointOccupied(ghost, obstacles, minDist * 1.02f)) return null
 
         val cgDir = (ghost - cue.position).normalized()
         val dot = cgDir.dot(tpDir)
         if (dot <= MIN_CUT_DOT) return null
 
         if (!TableGeometry.isTargetPathClearOfWallsAndJaws(target.position, pocket, target.radius, aimTarget)) return null
-        if (isPathBlocked(cue.position, ghost, obstacles, minDist)) return null
-        if (isPathBlocked(target.position, aimTarget, obstacles, minDist)) return null
+        if (TableGeometry.doesSegmentEnterAnyPocket(cue.position, ghost, cue.radius)) return null
+        if (TableGeometry.doesSegmentEnterAnyPocket(target.position, aimTarget, target.radius, excludedPocket = pocket)) return null
+        if (isPathBlocked(cue.position, ghost, obstacles, obsClearance, skipEndDist = 0.002f)) return null
+        if (isPathBlocked(target.position, aimTarget, obstacles, obsClearance, skipEndDist = 0.002f)) return null
+        if (aimTarget != pocket.center && isPathBlocked(aimTarget, pocket.center, obstacles, obsClearance, skipEndDist = 0.002f)) return null
         // Target ball self-obstruction check on cue-to-ghost segment
-        if (isSingleBallBlocking(cue.position, ghost, target.position, minDist * 0.91f)) return null
+        if (isSingleBallBlocking(cue.position, ghost, target.position, minDist * 0.96f, skipEndDist = minDist * 0.25f)) return null
 
         val cutDeg = cutAngleDeg(dot)
         val totalDist = cue.position.distanceTo(ghost) + target.position.distanceTo(pocket.center)
@@ -209,15 +215,18 @@ class ShotSolver(
         spinPreset: SpinPreset
     ): ShotSolution.Valid? {
         val minDist = cue.radius + target.radius
+        val obsClearance = minDist * 1.04f
         val aimTarget = TableGeometry.pocketAimTarget(target.position, pocket, target.radius)
         val tpDir = (aimTarget - target.position).normalized()
         val ghost = target.position - tpDir * minDist
         if (!isInsidePlayable(ghost, cue.radius)) return null
+        if (isPointOccupied(ghost, obstacles, minDist * 1.02f)) return null
         if (!TableGeometry.isTargetPathClearOfWallsAndJaws(target.position, pocket, target.radius, aimTarget)) return null
-        if (isPathBlocked(target.position, aimTarget, obstacles, minDist)) return null
+        if (TableGeometry.doesSegmentEnterAnyPocket(target.position, aimTarget, target.radius, excludedPocket = pocket)) return null
+        if (isPathBlocked(target.position, aimTarget, obstacles, obsClearance, skipEndDist = 0.002f)) return null
+        if (aimTarget != pocket.center && isPathBlocked(aimTarget, pocket.center, obstacles, obsClearance, skipEndDist = 0.002f)) return null
 
-        var best: ShotSolution.Valid? = null
-        var bestScore = Float.MAX_VALUE
+        val ranked = mutableListOf<Pair<Float, ShotSolution.Valid>>()
         val spinState = spinPreset.toState()
 
         for (edge in CushionEdge.entries) {
@@ -237,26 +246,27 @@ class ShotSolver(
             val dot = cgDir.dot(tpDir)
             if (dot <= MIN_CUT_DOT) continue
 
-            if (isPathBlocked(cue.position, contact.point, obstacles, minDist)) continue
-            if (isSingleBallBlocking(cue.position, contact.point, target.position, minDist * 0.90f)) continue
-            if (isPathBlocked(contact.point, ghost, obstacles, minDist)) continue
-            if (isSingleBallBlocking(contact.point, ghost, target.position, minDist * 0.90f)) continue
+            if (TableGeometry.doesSegmentEnterAnyPocket(cue.position, contact.point, cue.radius)) continue
+            if (TableGeometry.doesSegmentEnterAnyPocket(contact.point, ghost, cue.radius)) continue
+            if (isPathBlocked(cue.position, contact.point, obstacles, obsClearance, skipEndDist = 0.002f)) continue
+            if (isSingleBallBlocking(cue.position, contact.point, target.position, minDist * 1.02f, skipEndDist = 0.002f)) continue
+            if (isPathBlocked(contact.point, ghost, obstacles, obsClearance, skipStartDist = 0.002f, skipEndDist = 0.002f)) continue
+            if (isSingleBallBlocking(contact.point, ghost, target.position, minDist * 0.96f, skipStartDist = 0.002f, skipEndDist = minDist * 0.25f)) continue
 
             val cutDeg = cutAngleDeg(dot)
             val totalDist = cue.position.distanceTo(contact.point) +
                 contact.point.distanceTo(ghost) +
                 target.position.distanceTo(pocket.center)
             val score = cutDeg * 1.3f + totalDist * 15f
-            if (score < bestScore) {
-                bestScore = score
-                val firstDir = (contact.point - cue.position).normalized()
-                val extEnd = TableGeometry.clipRayToPlayfield(contact.point, firstDir, minLen = 0.04f, maxLen = 0.45f, radius = cue.radius)
-                val targetSegs = if (aimTarget != pocket.center) {
-                    listOf(target.position to aimTarget, aimTarget to pocket.center)
-                } else {
-                    listOf(target.position to pocket.center)
-                }
-                best = ShotSolution.Valid(
+            val firstDir = (contact.point - cue.position).normalized()
+            val extEnd = TableGeometry.clipRayToPlayfield(contact.point, firstDir, minLen = 0.04f, maxLen = 0.45f, radius = cue.radius)
+            val targetSegs = if (aimTarget != pocket.center) {
+                listOf(target.position to aimTarget, aimTarget to pocket.center)
+            } else {
+                listOf(target.position to pocket.center)
+            }
+            ranked.add(
+                score to ShotSolution.Valid(
                     requestedPocket = pocket,
                     shotType = ShotType.KICK,
                     solveTimeMs = 0f,
@@ -271,9 +281,11 @@ class ShotSolver(
                     totalDistance = totalDist,
                     recommendedPower01 = estimatePower(totalDist, 1, spinPreset)
                 )
-            }
+            )
         }
-        return best
+        if (ranked.isEmpty()) return null
+        val sorted = ranked.sortedBy { it.first }.map { it.second }
+        return sorted.first().copy(alternatePaths = sorted.drop(1))
     }
 
     private fun solveBank(
@@ -283,8 +295,8 @@ class ShotSolver(
         pocket: PocketId
     ): ShotSolution.Valid? {
         val minDist = cue.radius + target.radius
-        var best: ShotSolution.Valid? = null
-        var bestScore = Float.MAX_VALUE
+        val obsClearance = minDist * 1.04f
+        val ranked = mutableListOf<Pair<Float, ShotSolution.Valid>>()
         // Crucial Plato Pool rule: do NOT apply cue-ball sidespin directly to object ball bank!
         val objectSpin = SpinPreset.SPIN_NONE.toState()
 
@@ -304,27 +316,32 @@ class ShotSolver(
             val tbDir = (contact.point - target.position).normalized()
             val ghost = target.position - tbDir * minDist
             if (!isInsidePlayable(ghost, cue.radius)) continue
+            if (isPointOccupied(ghost, obstacles, minDist * 1.02f)) continue
 
             val cgDir = (ghost - cue.position).normalized()
             val dot = cgDir.dot(tbDir)
             if (dot <= MIN_CUT_DOT) continue
 
-            if (isPathBlocked(cue.position, ghost, obstacles, minDist)) continue
-            if (isSingleBallBlocking(cue.position, ghost, target.position, minDist * 0.91f)) continue
-            if (isPathBlocked(target.position, contact.point, obstacles, minDist)) continue
+            if (TableGeometry.doesSegmentEnterAnyPocket(cue.position, ghost, cue.radius)) continue
+            if (TableGeometry.doesSegmentEnterAnyPocket(target.position, contact.point, target.radius)) continue
             val bankAim = TableGeometry.pocketAimTarget(contact.point, pocket, target.radius)
             if (!TableGeometry.isTargetPathClearOfWallsAndJaws(contact.point, pocket, target.radius, bankAim)) continue
-            if (isPathBlocked(contact.point, bankAim, obstacles, minDist)) continue
+            if (TableGeometry.doesSegmentEnterAnyPocket(contact.point, bankAim, target.radius, excludedPocket = pocket)) continue
+
+            if (isPathBlocked(cue.position, ghost, obstacles, obsClearance, skipEndDist = 0.002f)) continue
+            if (isSingleBallBlocking(cue.position, ghost, target.position, minDist * 0.96f, skipEndDist = minDist * 0.25f)) continue
+            if (isPathBlocked(target.position, contact.point, obstacles, obsClearance, skipEndDist = 0.002f)) continue
+            if (isPathBlocked(contact.point, bankAim, obstacles, obsClearance, skipStartDist = 0.002f, skipEndDist = 0.002f)) continue
+            if (bankAim != pocket.center && isPathBlocked(bankAim, pocket.center, obstacles, obsClearance, skipStartDist = 0.002f, skipEndDist = 0.002f)) continue
 
             val cutDeg = cutAngleDeg(dot)
             val totalDist = cue.position.distanceTo(ghost) +
                 target.position.distanceTo(contact.point) +
                 contact.point.distanceTo(pocket.center)
             val score = cutDeg * 1.3f + totalDist * 15f
-            if (score < bestScore) {
-                bestScore = score
-                val extEnd = TableGeometry.clipRayToPlayfield(ghost, cgDir, radius = cue.radius)
-                best = ShotSolution.Valid(
+            val extEnd = TableGeometry.clipRayToPlayfield(ghost, cgDir, radius = cue.radius)
+            ranked.add(
+                score to ShotSolution.Valid(
                     requestedPocket = pocket,
                     shotType = ShotType.BANK,
                     solveTimeMs = 0f,
@@ -339,9 +356,11 @@ class ShotSolver(
                     totalDistance = totalDist,
                     recommendedPower01 = estimatePower(totalDist, 1, SpinPreset.SPIN_NONE)
                 )
-            }
+            )
         }
-        return best
+        if (ranked.isEmpty()) return null
+        val sorted = ranked.sortedBy { it.first }.map { it.second }
+        return sorted.first().copy(alternatePaths = sorted.drop(1))
     }
 
     /**
@@ -359,15 +378,18 @@ class ShotSolver(
         spinPreset: SpinPreset
     ): ShotSolution.Valid? {
         val minDist = cue.radius + target.radius
+        val obsClearance = minDist * 1.04f
         val aimTarget = TableGeometry.pocketAimTarget(target.position, pocket, target.radius)
         val tpDir = (aimTarget - target.position).normalized()
         val ghost = target.position - tpDir * minDist
         if (!isInsidePlayable(ghost, cue.radius)) return null
+        if (isPointOccupied(ghost, obstacles, minDist * 1.02f)) return null
         if (!TableGeometry.isTargetPathClearOfWallsAndJaws(target.position, pocket, target.radius, aimTarget)) return null
-        if (isPathBlocked(target.position, aimTarget, obstacles, minDist)) return null
+        if (TableGeometry.doesSegmentEnterAnyPocket(target.position, aimTarget, target.radius, excludedPocket = pocket)) return null
+        if (isPathBlocked(target.position, aimTarget, obstacles, obsClearance, skipEndDist = 0.002f)) return null
+        if (aimTarget != pocket.center && isPathBlocked(aimTarget, pocket.center, obstacles, obsClearance, skipEndDist = 0.002f)) return null
 
-        var best: ShotSolution.Valid? = null
-        var bestScore = Float.MAX_VALUE
+        val ranked = mutableListOf<Pair<Float, ShotSolution.Valid>>()
         val r = cue.radius
 
         for ((c1, c2, c3) in EPIC_RAIL_TRIPLES) {
@@ -396,7 +418,6 @@ class ShotSolver(
             val dot = finalDir.dot(tpDir)
             if (dot <= MIN_CUT_DOT) continue
 
-            // Check obstructions on all 4 cue segments
             val p0 = cue.position
             val p1 = contacts[0].point
             val p2 = contacts[1].point
@@ -404,9 +425,17 @@ class ShotSolver(
             val p4 = ghost
             val segs = listOf(p0 to p1, p1 to p2, p2 to p3, p3 to p4)
             var blocked = false
-            for ((a, b) in segs) {
-                if (isPathBlocked(a, b, obstacles, minDist) ||
-                    isSingleBallBlocking(a, b, target.position, minDist * 0.90f)
+            for (idx in segs.indices) {
+                val (a, b) = segs[idx]
+                val isLast = idx == segs.lastIndex
+                if (TableGeometry.doesSegmentEnterAnyPocket(a, b, r) ||
+                    isPathBlocked(a, b, obstacles, obsClearance, skipStartDist = if (idx == 0) 0.008f else 0.002f, skipEndDist = 0.002f) ||
+                    isSingleBallBlocking(
+                        a, b, target.position,
+                        clearance = if (isLast) minDist * 0.96f else minDist * 1.02f,
+                        skipStartDist = if (idx == 0) 0.008f else 0.002f,
+                        skipEndDist = if (isLast) minDist * 0.25f else 0.002f
+                    )
                 ) {
                     blocked = true
                     break
@@ -418,16 +447,15 @@ class ShotSolver(
             val totalDist = p0.distanceTo(p1) + p1.distanceTo(p2) + p2.distanceTo(p3) +
                 p3.distanceTo(p4) + target.position.distanceTo(pocket.center)
             val score = endError * 900f + cutDeg * 1.1f + totalDist * 10f
-            if (score < bestScore) {
-                bestScore = score
-                val firstDir = (p1 - p0).normalized()
-                val extEnd = TableGeometry.clipRayToPlayfield(p0, firstDir, minLen = 0.06f, maxLen = 0.60f, radius = r)
-                val targetSegs = if (aimTarget != pocket.center) {
-                    listOf(target.position to aimTarget, aimTarget to pocket.center)
-                } else {
-                    listOf(target.position to pocket.center)
-                }
-                best = ShotSolution.Valid(
+            val firstDir = (p1 - p0).normalized()
+            val extEnd = TableGeometry.clipRayToPlayfield(p0, firstDir, minLen = 0.06f, maxLen = 0.60f, radius = r)
+            val targetSegs = if (aimTarget != pocket.center) {
+                listOf(target.position to aimTarget, aimTarget to pocket.center)
+            } else {
+                listOf(target.position to pocket.center)
+            }
+            ranked.add(
+                score to ShotSolution.Valid(
                     requestedPocket = pocket,
                     shotType = ShotType.EPIC,
                     solveTimeMs = 0f,
@@ -442,9 +470,11 @@ class ShotSolver(
                     totalDistance = totalDist,
                     recommendedPower01 = estimatePower(totalDist, 3, spinPreset)
                 )
-            }
+            )
         }
-        return best
+        if (ranked.isEmpty()) return null
+        val sorted = ranked.sortedBy { it.first }.map { it.second }.take(6)
+        return sorted.first().copy(alternatePaths = sorted.drop(1))
     }
 
     private data class EpicTrace(
@@ -471,7 +501,7 @@ class ShotSolver(
             val expectedEdge = rails[i]
             val hit = intersectNextRail(pos, dir, radius) ?: return null
             if (hit.edge != expectedEdge) return null
-            if (TableGeometry.isInsidePocketMouth(hit.point, 1.08f)) return null
+            if (TableGeometry.isPointTooCloseToAnyPocket(hit.point, radius)) return null
 
             val segDist = pos.distanceTo(hit.point)
             if (segDist < 0.05f) return null
@@ -683,7 +713,7 @@ class ShotSolver(
         val finalRebound = bestRebound ?: return null
         val contactPoint = edge.pointAt(bestT, radius)
         if (bestErr > MAX_SOLVE_ERR_ONE_RAIL) return null
-        if (TableGeometry.isInsidePocketMouth(contactPoint)) return null
+        if (TableGeometry.isPointTooCloseToAnyPocket(contactPoint, radius)) return null
 
         return CushionContact(
             edge = edge,
@@ -698,17 +728,42 @@ class ShotSolver(
     private fun isInsidePlayable(point: Vec2, r: Float): Boolean =
         point.x in r..(TableGeometry.WIDTH - r) && point.y in r..(TableGeometry.HEIGHT - r)
 
-    private fun isPathBlocked(a: Vec2, b: Vec2, obstacles: List<DetectedBall>, clearance: Float): Boolean {
+    private fun isPointOccupied(point: Vec2, obstacles: List<DetectedBall>, clearance: Float): Boolean {
         for (ball in obstacles) {
-            if (isSingleBallBlocking(a, b, ball.position, clearance)) return true
+            if (point.distanceTo(ball.position) < clearance) return true
         }
         return false
     }
 
-    private fun isSingleBallBlocking(a: Vec2, b: Vec2, center: Vec2, clearance: Float): Boolean {
-        val (dist, t) = TableScreenBounds.distanceToSegment(center, a, b)
-        if (t < 0.06f || t > 0.94f) return false
-        return dist < clearance
+    private fun isPathBlocked(
+        a: Vec2,
+        b: Vec2,
+        obstacles: List<DetectedBall>,
+        clearance: Float,
+        skipStartDist: Float = 0.008f,
+        skipEndDist: Float = 0.002f
+    ): Boolean {
+        for (ball in obstacles) {
+            if (isSingleBallBlocking(a, b, ball.position, clearance, skipStartDist, skipEndDist)) return true
+        }
+        return false
+    }
+
+    private fun isSingleBallBlocking(
+        a: Vec2,
+        b: Vec2,
+        center: Vec2,
+        clearance: Float,
+        skipStartDist: Float = 0.008f,
+        skipEndDist: Float = 0.002f
+    ): Boolean {
+        val ab = b - a
+        val len = ab.length()
+        if (len < 1e-5f) return center.distanceTo(a) < clearance
+        val proj = (center - a).dot(ab) / len
+        if (proj < skipStartDist || proj > len - skipEndDist) return false
+        val closest = a + ab * (proj / len)
+        return center.distanceTo(closest) < clearance
     }
 
     private fun cutAngleDeg(dot: Float): Float =

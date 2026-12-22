@@ -737,4 +737,62 @@ class PlatoPhysicsTest {
         val frozenNormal = solver.solve(cue, frozenYellow, listOf(cue, frozenYellow, orange, blue), PocketId.BOTTOM_LEFT, ShotType.NORMAL, SpinPreset.SPIN_NONE)
         assertTrue("Frozen bottom-rail cut into BL must be valid, got $frozenNormal", frozenNormal is ShotSolution.Valid)
     }
+
+    @Test
+    fun `pocket scratch guard rejects rail hits and travel lines entering pocket mouths`() {
+        // Side pocket jaw / mouth area
+        assertTrue(
+            "Contact right next to MR pocket mouth must be rejected",
+            TableGeometry.isPointTooCloseToAnyPocket(Vec2(TableGeometry.WIDTH - TableGeometry.BALL_RADIUS, PocketId.MIDDLE_RIGHT.center.y + 0.04f))
+        )
+        // Corner pocket funnel mouth area
+        assertTrue(
+            "Contact near TL corner pocket jaws must be rejected",
+            TableGeometry.isPointTooCloseToAnyPocket(Vec2(TableGeometry.BALL_RADIUS, 0.055f))
+        )
+        // Mid-table point clear of all pockets
+        assertTrue(
+            "Safe mid-rail point must be allowed",
+            !TableGeometry.isPointTooCloseToAnyPocket(Vec2(TableGeometry.WIDTH - TableGeometry.BALL_RADIUS, 0.55f))
+        )
+        // Ray straight through ML side pocket
+        assertTrue(
+            "Segment passing directly through ML side pocket must be flagged",
+            TableGeometry.doesSegmentEnterAnyPocket(Vec2(0.20f, 0.70f), Vec2(0.01f, PocketId.MIDDLE_LEFT.center.y))
+        )
+    }
+
+    @Test
+    fun `obstacle near pocket mouth or on ghost ball blocks shot instead of passing through`() {
+        val cue = DetectedBall(0, Vec2(0.20f, 1.50f), group = BallGroup.CUE)
+        val target = DetectedBall(5, Vec2(0.45f, 1.00f), group = BallGroup.SOLID)
+        // Place blocker right in front of TR pocket (past t=0.94 on target->TR!)
+        val dir = (PocketId.TOP_RIGHT.center - target.position).normalized()
+        val pocketBlocker = DetectedBall(2, PocketId.TOP_RIGHT.center - dir * 0.045f, group = BallGroup.SOLID)
+        val blockedAtPocket = solver.solve(cue, target, listOf(cue, target, pocketBlocker), PocketId.TOP_RIGHT, ShotType.NORMAL, SpinPreset.SPIN_NONE)
+        assertTrue("Ball blocking right in front of TR pocket must reject Normal shot", blockedAtPocket is ShotSolution.Impossible)
+
+        // Place blocker directly over ghost ball
+        val ghost = target.position - dir * (cue.radius + target.radius)
+        val ghostBlocker = DetectedBall(3, ghost, group = BallGroup.SOLID)
+        val blockedAtGhost = solver.solve(cue, target, listOf(cue, target, ghostBlocker), PocketId.TOP_RIGHT, ShotType.KICK, SpinPreset.SPIN_NONE)
+        assertTrue("Ball occupying ghost ball must reject Kick shot", blockedAtGhost is ShotSolution.Impossible)
+    }
+
+    @Test
+    fun `open table kick and epic return alternate valid paths for cycling`() {
+        val cue = DetectedBall(0, Vec2(0.32f, 1.38f), group = BallGroup.CUE)
+        val target = DetectedBall(9, Vec2(0.72f, 0.62f), group = BallGroup.STRIPE)
+        val kick = solver.solve(cue, target, listOf(cue, target), PocketId.TOP_RIGHT, ShotType.KICK, SpinPreset.SPIN_NONE)
+        assertTrue("Open kick shot should succeed", kick is ShotSolution.Valid)
+        val kVal = kick as ShotSolution.Valid
+        assertTrue("Every alternate kick path must be distinct", kVal.alternatePaths.all { it.cushionContacts.first().edge != kVal.cushionContacts.first().edge })
+
+        val epic = solver.solve(cue, target, listOf(cue, target), PocketId.TOP_RIGHT, ShotType.EPIC, SpinPreset.SPIN_NONE)
+        if (epic is ShotSolution.Valid) {
+            val all = listOf(epic) + epic.alternatePaths
+            assertTrue("All returned epic paths must have 3 distinct rails", all.all { sol -> sol.cushionContacts.size == 3 && sol.cushionContacts.map { it.edge }.toSet().size == 3 })
+            assertTrue("No epic rail bounce may land near a pocket mouth", all.all { sol -> sol.cushionContacts.none { TableGeometry.isPointTooCloseToAnyPocket(it.point) } })
+        }
+    }
 }

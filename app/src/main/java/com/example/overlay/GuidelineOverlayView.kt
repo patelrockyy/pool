@@ -91,18 +91,32 @@ class GuidelineOverlayView(context: Context) : View(context) {
         pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f)
     }
 
+    private val epicHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = Color.argb(155, 8, 12, 20)
+        pathEffect = DashPathEffect(floatArrayOf(16f, 9f), 0f)
+    }
+
     private val epicLegPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
-        color = Color.argb(240, 168, 85, 247) // Distinct Violet for multi-cushion Epic legs
+        color = Color.argb(250, 192, 132, 252) // Brighter Violet for multi-cushion Epic legs
         pathEffect = DashPathEffect(floatArrayOf(16f, 9f), 0f)
+    }
+
+    private val extendedHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+        color = Color.argb(165, 8, 12, 20)
+        pathEffect = DashPathEffect(floatArrayOf(12f, 9f), 0f)
     }
 
     private val extendedPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
-        color = Color.argb(135, 56, 189, 248)
-        pathEffect = DashPathEffect(floatArrayOf(10f, 10f), 0f)
+        color = Color.argb(248, 56, 226, 255) // High-contrast bright cyan dashed guideline
+        pathEffect = DashPathEffect(floatArrayOf(12f, 9f), 0f)
     }
 
     private val targetLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -196,8 +210,10 @@ class GuidelineOverlayView(context: Context) : View(context) {
         lockedLinePaint.strokeWidth = lineWidthPx * 1.1f
         cueBorderPaint.strokeWidth = borderWidthPx
         detectedRayPaint.strokeWidth = (lineWidthPx * 0.85f).coerceAtLeast(1.6f)
-        epicLegPaint.strokeWidth = lineWidthPx
-        extendedPaint.strokeWidth = (lineWidthPx * 0.72f).coerceAtLeast(1.4f)
+        epicHaloPaint.strokeWidth = (lineWidthPx * 1.65f).coerceAtLeast(3.4f)
+        epicLegPaint.strokeWidth = lineWidthPx * 1.05f
+        extendedHaloPaint.strokeWidth = (lineWidthPx * 1.55f).coerceAtLeast(3.0f)
+        extendedPaint.strokeWidth = (lineWidthPx * 0.98f).coerceAtLeast(2.0f)
         targetLinePaint.strokeWidth = lineWidthPx * 1.05f
         bankReboundPaint.strokeWidth = lineWidthPx * 1.05f
         ghostPaint.strokeWidth = ringStrokePx
@@ -303,7 +319,9 @@ class GuidelineOverlayView(context: Context) : View(context) {
             }
             val pExtA = bounds.tableToScreen(extOrigin)
             val pExtB = bounds.tableToScreen(sol.extendedAimEnd)
-            extendedPaint.alpha = (alphaScale * 0.60f).toInt()
+            extendedHaloPaint.alpha = (alphaScale * 0.65f).toInt()
+            extendedPaint.alpha = (alphaScale * 0.96f).toInt()
+            canvas.drawLine(pExtA.x, pExtA.y, pExtB.x, pExtB.y, extendedHaloPaint)
             canvas.drawLine(pExtA.x, pExtA.y, pExtB.x, pExtB.y, extendedPaint)
         }
 
@@ -328,7 +346,9 @@ class GuidelineOverlayView(context: Context) : View(context) {
             val pa = bounds.tableToScreen(a)
             val pb = bounds.tableToScreen(b)
             if (sol.shotType == ShotType.EPIC && idx > 0) {
+                epicHaloPaint.alpha = (alphaScale * 0.62f).toInt()
                 epicLegPaint.alpha = alphaScale
+                canvas.drawLine(pa.x, pa.y, pb.x, pb.y, epicHaloPaint)
                 canvas.drawLine(pa.x, pa.y, pb.x, pb.y, epicLegPaint)
             } else if (idx == 0) {
                 val prevBorder = cueBorderPaint.strokeWidth

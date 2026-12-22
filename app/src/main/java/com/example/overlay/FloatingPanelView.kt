@@ -38,6 +38,7 @@ interface FloatingPanelCallbacks {
     fun onToggleGameMode()
     fun onResizeDelta(deltaDp: Int)
     fun onOpacityChanged(opacity: Float)
+    fun onCyclePathClicked()
 }
 
 /**
@@ -52,6 +53,7 @@ class FloatingPanelView(
 ) : LinearLayout(context) {
 
     private val statusLabel: TextView
+    private val pathChip: TextView
     private val tryAltChip: TextView
     private val ballRow: LinearLayout
     private val pocketButtons = mutableMapOf<PocketId, TextView>()
@@ -118,6 +120,14 @@ class FloatingPanelView(
             layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
         }
         header.addView(statusLabel)
+
+        pathChip = makeMiniAction("1/2▸", Color.argb(255, 168, 85, 247), Color.WHITE) {
+            callbacks.onCyclePathClicked()
+        }.apply {
+            visibility = View.GONE
+        }
+        header.addView(pathChip)
+        header.addView(makeSpacer(2))
 
         tryAltChip = makeMiniAction("TRY", cAmber, Color.BLACK) {
             if (suggestNormalFallback) {
@@ -309,11 +319,20 @@ class FloatingPanelView(
         motionInProgress: Boolean,
         alignmentResult: AimAlignmentResult? = null,
         alignCheckEnabled: Boolean = true,
-        normalFallbackAvailable: Boolean = false
+        normalFallbackAvailable: Boolean = false,
+        pathIndex: Int = 0,
+        totalPaths: Int = 1
     ) {
         val objectBalls = balls.filter { it.id != 0 }
         val hasCue = balls.any { it.id == 0 }
         val mode = settings.gameMode.shortCode
+
+        if (solution is ShotSolution.Valid && totalPaths > 1) {
+            pathChip.text = "${(pathIndex % totalPaths) + 1}/${totalPaths}▸"
+            pathChip.visibility = View.VISIBLE
+        } else {
+            pathChip.visibility = View.GONE
+        }
 
         suggestedPocket = (solution as? ShotSolution.Impossible)?.suggestedPocket
         suggestNormalFallback = solution is ShotSolution.Impossible &&

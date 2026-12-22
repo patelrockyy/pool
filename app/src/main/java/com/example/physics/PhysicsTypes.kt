@@ -349,6 +349,52 @@ object TableGeometry {
         return false
     }
 
+    /**
+     * Strict rail-bounce pocket exclusion: rejects cushion contacts inside a pocket opening
+     * OR close enough to clip a corner/side pocket jaw and cause a scratch.
+     */
+    fun isPointTooCloseToAnyPocket(
+        point: Vec2,
+        ballRadius: Float = BALL_RADIUS,
+        extraMargin: Float = 0.008f
+    ): Boolean {
+        for (pocket in PocketId.ALL) {
+            if (pocket.isCorner) {
+                val cornerX = if (pocket == PocketId.TOP_LEFT || pocket == PocketId.BOTTOM_LEFT) 0f else WIDTH
+                val cornerY = if (pocket == PocketId.TOP_LEFT || pocket == PocketId.TOP_RIGHT) 0f else HEIGHT
+                val cornerDist = kotlin.math.hypot(point.x - cornerX, point.y - cornerY)
+                if (cornerDist < CORNER_POCKET_JAW_OFFSET + ballRadius + extraMargin) return true
+                if (point.distanceTo(pocket.center) < pocket.captureRadius * 1.32f) return true
+            } else {
+                if (point.distanceTo(pocket.center) < SIDE_POCKET_HALF_OPENING + ballRadius + extraMargin) return true
+            }
+        }
+        return false
+    }
+
+    /**
+     * Checks whether a moving ball segment enters any pocket capture opening along its flight.
+     * Pass `excludedPocket` only for the target object ball's final scoring leg.
+     */
+    fun doesSegmentEnterAnyPocket(
+        a: Vec2,
+        b: Vec2,
+        ballRadius: Float = BALL_RADIUS,
+        excludedPocket: PocketId? = null
+    ): Boolean {
+        for (pocket in PocketId.ALL) {
+            if (pocket == excludedPocket) continue
+            val (dist, t) = TableScreenBounds.distanceToSegment(pocket.center, a, b)
+            val dangerRadius = if (pocket.isCorner) {
+                pocket.captureRadius * 1.06f
+            } else {
+                pocket.captureRadius * 1.02f + ballRadius * 0.15f
+            }
+            if (t in 0.0f..1.0f && dist < dangerRadius) return true
+        }
+        return false
+    }
+
     fun capturingPocket(point: Vec2): PocketId? {
         for (pocket in PocketId.ALL) {
             if (point.distanceTo(pocket.center) <= pocket.captureRadius) {

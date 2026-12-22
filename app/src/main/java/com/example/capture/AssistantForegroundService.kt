@@ -97,6 +97,7 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
     private var selectedTargetBallId: Int? = null
     private var requestedPocket: PocketId = PocketId.TOP_RIGHT
     private var currentSolution: ShotSolution? = null
+    private var activePathIndex: Int = 0
     private var normalFallbackAvailable = false
     private var currentAlignment: AimAlignmentResult? = null
     private var alignCheckEnabled = true
@@ -422,7 +423,7 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
 
     private suspend fun performAlignmentCheck() {
         val rawBounds = lastRawTableBounds ?: return
-        val sol = currentSolution as? ShotSolution.Valid ?: run {
+        val sol = activeValidSolution() ?: run {
             if (currentAlignment != null) {
                 currentAlignment = null
                 renderViewsOnly()
@@ -599,17 +600,38 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
             false
         }
 
-        if (currentSolution !is ShotSolution.Valid) currentAlignment = null
+        if (currentSolution !is ShotSolution.Valid) {
+            activePathIndex = 0
+            currentAlignment = null
+        } else {
+            val total = 1 + (currentSolution as ShotSolution.Valid).alternatePaths.size
+            if (activePathIndex >= total) activePathIndex = 0
+        }
         renderViewsOnly()
     }
 
+    private fun activeValidSolution(): ShotSolution.Valid? {
+        val base = currentSolution as? ShotSolution.Valid ?: return null
+        if (activePathIndex <= 0 || base.alternatePaths.isEmpty()) return base
+        val idx = activePathIndex % (1 + base.alternatePaths.size)
+        return if (idx == 0) base else base.alternatePaths[idx - 1]
+    }
+
     private fun renderViewsOnly() {
+        val baseSol = currentSolution
+        val displaySol: ShotSolution? = if (baseSol is ShotSolution.Valid) {
+            activeValidSolution()
+        } else {
+            baseSol
+        }
+        val totalPaths = if (baseSol is ShotSolution.Valid) 1 + baseSol.alternatePaths.size else 1
+
         guidelineView?.let { gv ->
             gv.tableBounds = currentTableBounds
             gv.detectedBalls = detectedBalls
             gv.selectedTargetBallId = selectedTargetBallId
             gv.requestedPocket = requestedPocket
-            gv.solution = currentSolution
+            gv.solution = displaySol
             gv.alignmentResult = if (alignCheckEnabled) currentAlignment else null
             gv.showGuidelines = currentSettings.showGuidelines
             gv.extendedGuidelines = currentSettings.extendedGuidelines
@@ -624,11 +646,13 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
             balls = detectedBalls,
             selectedTargetBallId = selectedTargetBallId,
             requestedPocket = requestedPocket,
-            solution = currentSolution,
+            solution = displaySol,
             motionInProgress = motionInProgress,
             alignmentResult = if (alignCheckEnabled) currentAlignment else null,
             alignCheckEnabled = alignCheckEnabled,
-            normalFallbackAvailable = normalFallbackAvailable
+            normalFallbackAvailable = normalFallbackAvailable,
+            pathIndex = activePathIndex,
+            totalPaths = totalPaths
         )
     }
 
@@ -699,19 +723,23 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
 
     override fun onTargetBallSelected(ballId: Int) {
         selectedTargetBallId = ballId
+        activePathIndex = 0
         recomputeAndRender()
     }
 
     override fun onPocketSelected(pocket: PocketId) {
         requestedPocket = pocket
+        activePathIndex = 0
         recomputeAndRender()
     }
 
     override fun onShotTypeSelected(shotType: ShotType) {
+        activePathIndex = 0
         scope.launch { settingsRepo.update { it.copy(selectedShotType = shotType) } }
     }
 
     override fun onSpinSelected(spin: SpinPreset) {
+        activePathIndex = 0
         scope.launch { settingsRepo.update { it.copy(selectedSpin = spin) } }
     }
 
@@ -744,6 +772,15 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
 
     override fun onOpacityChanged(opacity: Float) {
         scope.launch { settingsRepo.update { it.copy(overlayOpacity = opacity.coerceIn(0.35f, 1.0f)) } }
+    }
+
+    override fun onCyclePathClicked() {
+        val base = currentSolution as? ShotSolution.Valid ?: return
+        val total = 1 + base.alternatePaths.size
+        if (total <= 1) return
+        activePathIndex = (activePathIndex + 1) % total
+        currentAlignment = null
+        renderViewsOnly()
     }
 
     private fun dp(value: Int): Int =
