@@ -60,10 +60,12 @@ class ShotSolver(
     private val cushionModel: PlatoCushionModel = PlatoCushionModel()
 ) {
     companion object {
-        private const val MIN_CUT_DOT = 0.14f // reject > ~81.9° cut
+        private const val MIN_CUT_DOT = 0.14f // reject > ~81.9° cut on Normal/Kick/Bank
+        private const val EPIC_MIN_CUT_DOT = 0.30f // reject > ~72.5° cut on 3-rail Epic
         private const val MIN_RAIL_NORMAL_DIST = 0.020f
         private const val EPIC_LAUNCH_SPEED = 3.95f
-        private const val EPIC_MIN_ARRIVAL_SPEED = 0.40f
+        private const val EPIC_MIN_ARRIVAL_SPEED = 0.45f
+        private const val EPIC_MIN_POCKET_SPEED = 0.22f // target ball must still reach pocket (~9x stop speed) at full power
         private const val MAX_SOLVE_ERR_ONE_RAIL = 0.022f
         private const val MAX_SOLVE_ERR_EPIC = 0.018f
 
@@ -215,12 +217,12 @@ class ShotSolver(
         spinPreset: SpinPreset
     ): ShotSolution.Valid? {
         val minDist = cue.radius + target.radius
-        val obsClearance = minDist * 1.04f
+        val obsClearance = minDist * 1.12f // extra buffer against small aim variance on 1-rail kicks
         val aimTarget = TableGeometry.pocketAimTarget(target.position, pocket, target.radius)
         val tpDir = (aimTarget - target.position).normalized()
         val ghost = target.position - tpDir * minDist
         if (!isInsidePlayable(ghost, cue.radius)) return null
-        if (isPointOccupied(ghost, obstacles, minDist * 1.02f)) return null
+        if (isPointOccupied(ghost, obstacles, minDist * 1.06f)) return null
         if (!TableGeometry.isTargetPathClearOfWallsAndJaws(target.position, pocket, target.radius, aimTarget)) return null
         if (TableGeometry.doesSegmentEnterAnyPocket(target.position, aimTarget, target.radius, excludedPocket = pocket)) return null
         if (isPathBlocked(target.position, aimTarget, obstacles, obsClearance, skipEndDist = 0.002f)) return null
@@ -257,7 +259,12 @@ class ShotSolver(
             val totalDist = cue.position.distanceTo(contact.point) +
                 contact.point.distanceTo(ghost) +
                 target.position.distanceTo(pocket.center)
-            val score = cutDeg * 1.3f + totalDist * 15f
+            val minGap = minOf(
+                minObstacleDistance(cue.position, contact.point, obstacles),
+                minObstacleDistance(contact.point, ghost, obstacles)
+            )
+            val tightPenalty = if (minGap < minDist * 1.45f) (minDist * 1.45f - minGap) * 140f else 0f
+            val score = cutDeg * 1.3f + totalDist * 15f + tightPenalty
             val firstDir = (contact.point - cue.position).normalized()
             val extEnd = TableGeometry.clipRayToPlayfield(contact.point, firstDir, minLen = 0.04f, maxLen = 0.45f, radius = cue.radius)
             val targetSegs = if (aimTarget != pocket.center) {
@@ -295,7 +302,7 @@ class ShotSolver(
         pocket: PocketId
     ): ShotSolution.Valid? {
         val minDist = cue.radius + target.radius
-        val obsClearance = minDist * 1.04f
+        val obsClearance = minDist * 1.08f
         val ranked = mutableListOf<Pair<Float, ShotSolution.Valid>>()
         // Crucial Plato Pool rule: do NOT apply cue-ball sidespin directly to object ball bank!
         val objectSpin = SpinPreset.SPIN_NONE.toState()
@@ -378,12 +385,12 @@ class ShotSolver(
         spinPreset: SpinPreset
     ): ShotSolution.Valid? {
         val minDist = cue.radius + target.radius
-        val obsClearance = minDist * 1.04f
+        val obsClearance = minDist * 1.15f // wider buffer against 3-rail cumulative dispersion
         val aimTarget = TableGeometry.pocketAimTarget(target.position, pocket, target.radius)
         val tpDir = (aimTarget - target.position).normalized()
         val ghost = target.position - tpDir * minDist
         if (!isInsidePlayable(ghost, cue.radius)) return null
-        if (isPointOccupied(ghost, obstacles, minDist * 1.02f)) return null
+        if (isPointOccupied(ghost, obstacles, minDist * 1.08f)) return null
         if (!TableGeometry.isTargetPathClearOfWallsAndJaws(target.position, pocket, target.radius, aimTarget)) return null
         if (TableGeometry.doesSegmentEnterAnyPocket(target.position, aimTarget, target.radius, excludedPocket = pocket)) return null
         if (isPathBlocked(target.position, aimTarget, obstacles, obsClearance, skipEndDist = 0.002f)) return null
@@ -412,11 +419,18 @@ class ShotSolver(
                 radius = r
             ) ?: continue
 
-            val (contacts, endError, finalDir) = result
+            val (contacts, endError, finalDir, speedAtGhost) = result
             if (endError > MAX_SOLVE_ERR_EPIC) continue
 
             val dot = finalDir.dot(tpDir)
-            if (dot <= MIN_CUT_DOT) continue
+            if (dot <= EPIC_MIN_CUT_DOT) continue
+
+            // Full-speed feasibility check: after 3 cushions + cut collision, the object ball
+            // MUST still carry enough speed to reach and drop cleanly into the pocket.
+            val targetDistToPocket = target.position.distanceTo(pocket.center)
+            val targetLaunchSpeed = speedAtGhost * 0.97f * dot
+            val targetPocketSpeed = BallCollisionModel.speedAfterDistance(targetLaunchSpeed, targetDistToPocket)
+            if (targetPocketSpeed < EPIC_MIN_POCKET_SPEED) continue
 
             val p0 = cue.position
             val p1 = contacts[0].point
@@ -446,7 +460,9 @@ class ShotSolver(
             val cutDeg = cutAngleDeg(dot)
             val totalDist = p0.distanceTo(p1) + p1.distanceTo(p2) + p2.distanceTo(p3) +
                 p3.distanceTo(p4) + target.position.distanceTo(pocket.center)
-            val score = endError * 900f + cutDeg * 1.1f + totalDist * 10f
+            val minGap = segs.minOf { (a, b) -> minObstacleDistance(a, b, obstacles) }
+            val tightPenalty = if (minGap < minDist * 1.55f) (minDist * 1.55f - minGap) * 180f else 0f
+            val score = endError * 900f + cutDeg * 1.1f + totalDist * 10f + tightPenalty
             val firstDir = (p1 - p0).normalized()
             val extEnd = TableGeometry.clipRayToPlayfield(p0, firstDir, minLen = 0.06f, maxLen = 0.60f, radius = r)
             val targetSegs = if (aimTarget != pocket.center) {
@@ -480,7 +496,8 @@ class ShotSolver(
     private data class EpicTrace(
         val contacts: List<CushionContact>,
         val endError: Float,
-        val finalDir: Vec2
+        val finalDir: Vec2,
+        val speedAtGhost: Float
     )
 
     private fun traceThreeRailSequence(
@@ -536,7 +553,7 @@ class ShotSolver(
 
         val closestPoint = pos + dir * proj
         val err = closestPoint.distanceTo(targetGhost)
-        return EpicTrace(contacts, err, dir)
+        return EpicTrace(contacts, err, dir, speedAtGhost)
     }
 
     private fun refineEpicLaunchAngle(
@@ -547,11 +564,12 @@ class ShotSolver(
         spinPreset: SpinPreset,
         radius: Float
     ): EpicTrace? {
-        // Coarse local bracket around mirror-unfold seed (±0.42 rad = ±24°) to capture sidespin shift
+        // Wider local bracket around mirror-unfold seed (±0.62 rad = ±35.5°) so strong sidespin
+        // and cumulative 3-rail angle loss paths are never missed.
         var bestAngle = seedAngle
         var bestTrace: EpicTrace? = null
-        val steps = 41
-        val halfSpan = 0.42f
+        val steps = 57
+        val halfSpan = 0.62f
         for (k in 0..steps) {
             val a = seedAngle - halfSpan + (2f * halfSpan * k) / steps
             val tr = traceThreeRailSequence(cueStart, ghost, rails, a, spinPreset, radius) ?: continue
@@ -690,7 +708,7 @@ class ShotSolver(
 
         repeat(14) {
             val clampedT = tGuess.coerceIn(range)
-            val res = evalErr(clampedT) ?: return null
+            val res = evalErr(clampedT) ?: return@repeat
             val err = res.first
             if (abs(err) < 0.0015f) return@repeat
 
@@ -707,6 +725,39 @@ class ShotSolver(
                 (loT + hiT) * 0.5f
             } else {
                 (clampedT - err * dampedGain).coerceIn(range)
+            }
+        }
+
+        // Fallback rail sweep if the initial mirror guess hit a shallow grazing dead-zone or missed root
+        if (bestRebound == null || bestErr > MAX_SOLVE_ERR_ONE_RAIL) {
+            val sweepSteps = 18
+            var prevT = range.start
+            var prevErr: Float? = null
+            for (k in 0..sweepSteps) {
+                val candT = range.start + (range.endInclusive - range.start) * (k.toFloat() / sweepSteps)
+                val res = evalErr(candT)
+                if (res != null) {
+                    val e = res.first
+                    val pe = prevErr
+                    if (pe != null && ((pe < 0f && e >= 0f) || (pe > 0f && e <= 0f))) {
+                        var a = prevT
+                        var b = candT
+                        var ea: Float = pe
+                        for (step in 0 until 10) {
+                            val m = (a + b) * 0.5f
+                            val mr = evalErr(m) ?: break
+                            if ((ea < 0f && mr.first < 0f) || (ea > 0f && mr.first > 0f)) {
+                                a = m
+                                ea = mr.first
+                            } else {
+                                b = m
+                            }
+                            if (abs(mr.first) < 0.0015f) break
+                        }
+                    }
+                    prevT = candT
+                    prevErr = e
+                }
             }
         }
 
@@ -764,6 +815,27 @@ class ShotSolver(
         if (proj < skipStartDist || proj > len - skipEndDist) return false
         val closest = a + ab * (proj / len)
         return center.distanceTo(closest) < clearance
+    }
+
+    private fun minObstacleDistance(
+        a: Vec2,
+        b: Vec2,
+        obstacles: List<DetectedBall>
+    ): Float {
+        if (obstacles.isEmpty()) return Float.MAX_VALUE
+        val ab = b - a
+        val len = ab.length()
+        var minD = Float.MAX_VALUE
+        for (ball in obstacles) {
+            val d = if (len < 1e-5f) {
+                ball.position.distanceTo(a)
+            } else {
+                val proj = ((ball.position - a).dot(ab) / len).coerceIn(0f, len)
+                ball.position.distanceTo(a + ab * (proj / len))
+            }
+            if (d < minD) minD = d
+        }
+        return minD
     }
 
     private fun cutAngleDeg(dot: Float): Float =

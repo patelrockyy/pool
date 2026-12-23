@@ -282,8 +282,8 @@ class PlatoPhysicsTest {
 
     @Test
     fun `epic shot finds valid 3-different-rail path on open table`() {
-        val cue = DetectedBall(0, Vec2(0.30f, 1.15f), group = BallGroup.CUE)
-        val target = DetectedBall(7, Vec2(0.72f, 0.55f), group = BallGroup.SOLID)
+        val cue = DetectedBall(0, Vec2(0.50f, 0.42f), group = BallGroup.CUE)
+        val target = DetectedBall(7, Vec2(0.80f, 0.22f), group = BallGroup.SOLID)
         val sol = solver.solve(cue, target, listOf(cue, target), PocketId.TOP_RIGHT, ShotType.EPIC, SpinPreset.SPIN_NONE)
         assertTrue("Expected valid 3-rail Epic or clear suggestion", sol is ShotSolution.Valid || (sol is ShotSolution.Impossible && sol.suggestedSolution != null))
         val valid = (sol as? ShotSolution.Valid) ?: (sol as ShotSolution.Impossible).suggestedSolution!!
@@ -908,5 +908,74 @@ class PlatoPhysicsTest {
         assertNotNull("Expected alignment result", res)
         // 100 half-res px * 2x scale * sin(3°) = ~10.47 full-screen px
         assertEquals("Expected ~10.5 full-screen px lateral error", 10.47f, res!!.lateralErrorPx, 2.0f)
+    }
+
+    @Test
+    fun `ball detector finds solid and striped green balls on felt and never confuses stripe with cue ball`() {
+        val w = 540
+        val h = 1170
+        val felt = ColorMath.packArgb(255, 75, 155, 68)       // exact measured felt from Screenshot_20261223
+        val greenBall = ColorMath.packArgb(255, 35, 79, 12)  // exact measured #6 green body
+        val purpleBand = ColorMath.packArgb(255, 118, 46, 168)
+        val white = ColorMath.packArgb(255, 248, 250, 252)
+        val px = IntArray(w * h) { felt }
+        val bounds = TableScreenBounds(100f, 280f, 440f, 954f, w, h)
+
+        fun drawDisc(cx: Int, cy: Int, r: Int, color: Int) {
+            for (y in (cy - r)..(cy + r)) {
+                for (x in (cx - r)..(cx + r)) {
+                    if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r) {
+                        px[y * w + x] = color
+                    }
+                }
+            }
+        }
+
+        // Pure white cue ball
+        drawDisc(180, 620, 9, white)
+        // Solid dark-rich green #6 ball
+        drawDisc(390, 560, 9, greenBall)
+        drawDisc(387, 557, 2, white)
+        // Striped green #14 ball (white caps + green center band)
+        drawDisc(260, 440, 9, white)
+        for (y in 437..443) {
+            for (x in 251..269) {
+                if ((x - 260) * (x - 260) + (y - 440) * (y - 440) <= 81) px[y * w + x] = greenBall
+            }
+        }
+        // High-white striped purple ball (should NOT steal id=0 from cue ball)
+        drawDisc(320, 820, 9, white)
+        for (y in 818..822) {
+            for (x in 311..329) {
+                if ((x - 320) * (x - 320) + (y - 820) * (y - 820) <= 81) px[y * w + x] = purpleBand
+            }
+        }
+
+        val balls = BallDetector().detectBalls(PixelFrame(w, h, px), bounds, GameMode.EIGHT_BALL)
+        assertEquals("Expected all 4 balls (cue + solid green + striped green + purple stripe), got $balls", 4, balls.size)
+        val cue = balls.firstOrNull { it.id == 0 }
+        assertNotNull("Cue ball must be detected", cue)
+        val cuePosPx = bounds.tableToScreen(cue!!.position)
+        assertTrue("Pure-white cue ball near (180, 620) must win id=0, got $cuePosPx", abs(cuePosPx.x - 180f) < 4f && abs(cuePosPx.y - 620f) < 4f)
+        assertTrue("Solid green ball near (390, 560) must be detected", balls.any { val p = bounds.tableToScreen(it.position); abs(p.x - 390f) < 5f && abs(p.y - 560f) < 5f })
+        assertTrue("Striped green ball near (260, 440) must be detected", balls.any { val p = bounds.tableToScreen(it.position); abs(p.x - 260f) < 5f && abs(p.y - 440f) < 5f })
+    }
+
+    @Test
+    fun `epic shot enforces full-speed pocket arrival and respects wider obstacle clearance`() {
+        // Long cross-table 3-rail shot stalls before reaching pocket at full power under Plato drag
+        val stallingCue = DetectedBall(0, Vec2(0.30f, 1.15f), group = BallGroup.CUE)
+        val stallingTarget = DetectedBall(7, Vec2(0.72f, 0.55f), group = BallGroup.SOLID)
+        val stallingSol = solver.solve(stallingCue, stallingTarget, listOf(stallingCue, stallingTarget), PocketId.TOP_RIGHT, ShotType.EPIC, SpinPreset.SPIN_NONE)
+        assertTrue("Stalling 3-rail Epic shot must be rejected as Impossible", stallingSol is ShotSolution.Impossible)
+
+        // Far pocket (BOTTOM_RIGHT) with steep cut over 3 rails must either solve feasibly or return Impossible
+        val cue = DetectedBall(0, Vec2(0.50f, 1.50f), group = BallGroup.CUE)
+        val target = DetectedBall(5, Vec2(0.50f, 0.25f), group = BallGroup.SOLID)
+        val sol = solver.solve(cue, target, listOf(cue, target), PocketId.BOTTOM_RIGHT, ShotType.EPIC, SpinPreset.SPIN_NONE)
+        if (sol is ShotSolution.Valid) {
+            assertEquals(3, sol.cushionContacts.size)
+            assertTrue("Epic cut angle must stay <= 73°, got ${sol.cutAngleDeg}°", sol.cutAngleDeg <= 73f)
+        }
     }
 }

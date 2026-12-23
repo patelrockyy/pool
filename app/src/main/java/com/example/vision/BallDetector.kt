@@ -49,6 +49,10 @@ class BallDetector {
         val visited = BooleanArray(gridW * gridH)
         val hsv = FloatArray(3)
 
+        // Estimate this table's actual median green felt HSV so dark-rich green balls (#6, #14)
+        // stand out cleanly from the lighter, uniform table felt while shadows/lines still sever.
+        val feltRef = estimateFeltReference(frame, startX, endX, startY, endY, hsv)
+
         for (gy in 0 until gridH) {
             val py = (startY + gy * step).coerceAtMost(endY)
             val rowOffset = py * frame.width
@@ -56,7 +60,7 @@ class BallDetector {
             for (gx in 0 until gridW) {
                 val px = (startX + gx * step).coerceAtMost(endX)
                 val argb = frame.pixels[rowOffset + px]
-                isFg[gRow + gx] = !ColorMath.isPoolFeltColor(argb, hsv)
+                isFg[gRow + gx] = !isEmptyFelt(argb, hsv, feltRef)
             }
         }
 
@@ -154,11 +158,11 @@ class BallDetector {
                 val coarseCx = sumX / count
                 val coarseCy = sumY / count
                 // Preliminary un-eroded color sample to tell cue/colored balls apart from dark 8-ball before shadow-free refinement
-                val preStats = sampleDiscColors(frame, coarseCx, coarseCy, expectedRadiusPx * 0.85f, hsv)
+                val preStats = sampleDiscColors(frame, coarseCx, coarseCy, expectedRadiusPx * 0.85f, hsv, feltRef)
                 val preWhiteRatio = if (preStats.total > 0) preStats.white.toFloat() / preStats.total else 0f
                 val preChromRatio = if (preStats.total > 0) preStats.chrom.toFloat() / preStats.total else 0f
                 val preDarkRatio = if (preStats.total > 0) preStats.dark.toFloat() / preStats.total else 0f
-                val isLikelyCue = preWhiteRatio >= 0.34f && preChromRatio <= 0.38f
+                val isLikelyCue = preWhiteRatio >= 0.42f && preChromRatio <= 0.18f
                 val isLikelyDark = preDarkRatio > 0.50f
                 val (centerX, centerY) = refineBallCenter(
                     frame = frame,
@@ -167,12 +171,13 @@ class BallDetector {
                     searchRadiusPx = expectedRadiusPx * (if (isLikelyCue) 1.02f else 1.12f),
                     hsv = hsv,
                     isCueCandidate = isLikelyCue,
-                    isDarkCandidate = isLikelyDark
+                    isDarkCandidate = isLikelyDark,
+                    feltRef = feltRef
                 )
                 val tablePos = bounds.screenToTable(centerX, centerY)
 
                 // Sample color ratios directly from un-eroded pixels inside expected ball radius
-                val stats = sampleDiscColors(frame, centerX, centerY, expectedRadiusPx * 0.90f, hsv)
+                val stats = sampleDiscColors(frame, centerX, centerY, expectedRadiusPx * 0.90f, hsv, feltRef)
                 if (stats.total == 0) continue
 
                 val whiteRatio = stats.white.toFloat() / stats.total
@@ -188,7 +193,7 @@ class BallDetector {
 
                 // Reject Plato's hollow white aiming/cushion circles (empty green felt inside ring)
                 if (whiteRatio > 0.12f && chromRatio < 0.35f &&
-                    isHollowCircle(frame, centerX, centerY, expectedRadiusPx * 0.48f, hsv)
+                    isHollowCircle(frame, centerX, centerY, expectedRadiusPx * 0.48f, hsv, feltRef)
                 ) {
                     continue
                 }
@@ -220,13 +225,20 @@ class BallDetector {
 
         if (rawBlobs.isEmpty()) return emptyList()
 
-        // Identify cue ball (id = 0): strongly prefer high white & low chroma so striped balls (e.g. 9-ball) don't steal id=0
+        // Identify cue ball (id = 0): strongly penalize chroma so striped balls (#3, #11, #12, #14)
+        // never steal id=0 from the pure-white cue ball.
+        fun cueScore(b: RawBlob): Float =
+            b.whiteRatio - b.darkRatio * 0.75f - b.chromRatio * 2.25f - b.dominantSat * 0.20f
+
         val cueIdx = rawBlobs.indices
-            .filter { rawBlobs[it].whiteRatio >= 0.36f && rawBlobs[it].chromRatio <= 0.38f }
-            .maxByOrNull { rawBlobs[it].whiteRatio - rawBlobs[it].darkRatio * 0.6f - rawBlobs[it].chromRatio * 0.9f }
+            .filter { rawBlobs[it].whiteRatio >= 0.48f && rawBlobs[it].chromRatio <= 0.16f && rawBlobs[it].darkRatio <= 0.22f }
+            .maxByOrNull { cueScore(rawBlobs[it]) }
             ?: rawBlobs.indices
-                .filter { rawBlobs[it].whiteRatio >= 0.42f }
-                .maxByOrNull { rawBlobs[it].whiteRatio - rawBlobs[it].darkRatio * 0.6f - rawBlobs[it].chromRatio * 0.9f }
+                .filter { rawBlobs[it].whiteRatio >= 0.38f && rawBlobs[it].chromRatio <= 0.26f }
+                .maxByOrNull { cueScore(rawBlobs[it]) }
+            ?: rawBlobs.indices
+                .filter { rawBlobs[it].whiteRatio >= 0.50f && rawBlobs[it].chromRatio <= 0.34f }
+                .maxByOrNull { cueScore(rawBlobs[it]) }
 
         val result = mutableListOf<DetectedBall>()
         val usedIds = mutableSetOf<Int>()
@@ -292,6 +304,58 @@ class BallDetector {
         return result.sortedBy { it.id }
     }
 
+    private data class FeltReference(
+        val hue: Float,
+        val sat: Float,
+        val value: Float
+    )
+
+    private fun estimateFeltReference(
+        frame: PixelFrame,
+        startX: Int,
+        endX: Int,
+        startY: Int,
+        endY: Int,
+        hsv: FloatArray
+    ): FeltReference? {
+        val hList = ArrayList<Float>(160)
+        val sList = ArrayList<Float>(160)
+        val vList = ArrayList<Float>(160)
+        val xStep = max(1, (endX - startX) / 14)
+        val yStep = max(1, (endY - startY) / 16)
+        var y = startY + yStep
+        while (y < endY - yStep) {
+            val rowOffset = y * frame.width
+            var x = startX + xStep
+            while (x < endX - xStep) {
+                if (ColorMath.isPoolFeltColor(frame.pixels[rowOffset + x], hsv)) {
+                    hList.add(hsv[0])
+                    sList.add(hsv[1])
+                    vList.add(hsv[2])
+                }
+                x += xStep
+            }
+            y += yStep
+        }
+        if (hList.size < 20) return null
+        hList.sort(); sList.sort(); vList.sort()
+        val mid = hList.size / 2
+        return FeltReference(hList[mid], sList[mid], vList[mid])
+    }
+
+    private fun isEmptyFelt(argb: Int, hsv: FloatArray, feltRef: FeltReference?): Boolean {
+        if (!ColorMath.isPoolFeltColor(argb, hsv)) return false
+        if (feltRef == null) return true
+        // Measure distance from this table's actual median green felt color.
+        // Solid green (#6) and striped green (#14) are darker, richer, and yellower-shifted
+        // (H~100-106 vs felt H~115-118, S~0.70-0.86 vs S~0.55, V~0.31-0.38 vs V~0.58-0.67).
+        var dh = kotlin.math.abs(hsv[0] - feltRef.hue)
+        if (dh > 180f) dh = 360f - dh
+        return dh <= 8.5f &&
+            hsv[1] in (feltRef.sat - 0.18f)..(feltRef.sat + 0.10f) &&
+            hsv[2] in (feltRef.value * 0.68f)..(feltRef.value * 1.28f)
+    }
+
     private fun refineBallCenter(
         frame: PixelFrame,
         coarseCx: Float,
@@ -299,7 +363,8 @@ class BallDetector {
         searchRadiusPx: Float,
         hsv: FloatArray,
         isCueCandidate: Boolean = false,
-        isDarkCandidate: Boolean = false
+        isDarkCandidate: Boolean = false,
+        feltRef: FeltReference? = null
     ): Pair<Float, Float> {
         val rInt = max(2, searchRadiusPx.toInt())
         val rSq = searchRadiusPx * searchRadiusPx
@@ -324,7 +389,7 @@ class BallDetector {
                 val dx = x - coarseCx
                 if (dx * dx + dy * dy <= rSq) {
                     val argb = frame.pixels[rowOffset + x]
-                    if (!ColorMath.isPoolFeltColor(argb, hsv)) {
+                    if (!isEmptyFelt(argb, hsv, feltRef)) {
                         // Exclude dark drop shadows beneath bright/colored balls so centers never shift downward
                         if (!isDarkCandidate && hsv[2] < 0.24f) continue
                         // Exclude warm brown wooden cue stick pixels touching the back of the cue ball
@@ -381,7 +446,8 @@ class BallDetector {
         cx: Float,
         cy: Float,
         innerRadiusPx: Float,
-        hsv: FloatArray
+        hsv: FloatArray,
+        feltRef: FeltReference? = null
     ): Boolean {
         val rInt = max(1, innerRadiusPx.toInt())
         val rSq = innerRadiusPx * innerRadiusPx
@@ -399,7 +465,7 @@ class BallDetector {
                 val dx = x - cx
                 if (dx * dx + dy * dy <= rSq) {
                     total++
-                    if (ColorMath.isPoolFeltColor(frame.pixels[rowOffset + x], hsv)) {
+                    if (isEmptyFelt(frame.pixels[rowOffset + x], hsv, feltRef)) {
                         felt++
                     }
                 }
@@ -424,7 +490,8 @@ class BallDetector {
         cx: Float,
         cy: Float,
         radiusPx: Float,
-        hsv: FloatArray
+        hsv: FloatArray,
+        feltRef: FeltReference? = null
     ): DiscStats {
         val rInt = max(1, radiusPx.toInt())
         val rSq = radiusPx * radiusPx
@@ -452,7 +519,7 @@ class BallDetector {
                 val dx = x - cx
                 if (dx * dx + dy * dy <= rSq) {
                     val argb = frame.pixels[rowOffset + x]
-                    if (!ColorMath.isPoolFeltColor(argb, hsv)) {
+                    if (!isEmptyFelt(argb, hsv, feltRef)) {
                         total++
                         valSum += hsv[2]
                         if (ColorMath.isWhitePixel(hsv)) white++
