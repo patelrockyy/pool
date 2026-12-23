@@ -32,6 +32,50 @@ jobs:
       - name: Ensure gradlew is executable
         run: chmod +x ./gradlew
 
+      - name: Cache Robolectric SDK 36 runtime
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric/android-all-instrumented/16-robolectric-13921718-i7
+          key: robolectric-sdk-16-robolectric-13921718-i7
+
+      - name: Pre-fetch Robolectric SDK 36 runtime if not cached
+        run: |
+          set -euo pipefail
+          COORD="org/robolectric/android-all-instrumented/16-robolectric-13921718-i7"
+          BASE="android-all-instrumented-16-robolectric-13921718-i7"
+          DEST="${HOME}/.m2/repository/${COORD}"
+          mkdir -p "${DEST}"
+          FILES=(
+            "${BASE}.jar"
+            "${BASE}.jar.sha512"
+            "${BASE}.pom"
+            "${BASE}.pom.sha512"
+          )
+          REPOS=(
+            "https://maven-central.storage-download.googleapis.com/maven2"
+            "https://repo.maven.apache.org/maven2"
+            "https://repo1.maven.org/maven2"
+          )
+          for f in "${FILES[@]}"; do
+            if [ -s "${DEST}/${f}" ]; then
+              continue
+            fi
+            downloaded=false
+            for repo in "${REPOS[@]}"; do
+              echo "Fetching ${f} from ${repo}..."
+              if curl -fSL --retry 5 --retry-delay 5 --retry-all-errors --connect-timeout 30 --max-time 300 -o "${DEST}/${f}.tmp" "${repo}/${COORD}/${f}"; then
+                mv "${DEST}/${f}.tmp" "${DEST}/${f}"
+                downloaded=true
+                break
+              fi
+              rm -f "${DEST}/${f}.tmp"
+            done
+            if [ "${downloaded}" != "true" ]; then
+              echo "Failed to download ${f} from all Maven mirrors" >&2
+              exit 1
+            fi
+          done
+
       - name: Run unit & Robolectric tests
         run: ./gradlew :app:testDebugUnitTest --stacktrace
 
