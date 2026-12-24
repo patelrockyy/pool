@@ -2,6 +2,7 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -204,17 +205,17 @@ fun HomeScreen(
 
                 Text("Shot Type", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Row(
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     ShotType.entries.forEach { st ->
                         FilterChip(
                             selected = settings.selectedShotType == st,
                             onClick = { onUpdateSettings { it.copy(selectedShotType = st) } },
-                            label = { Text(st.shortLabel) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("home_shot_${st.shortLabel.lowercase()}")
+                            label = { Text(st.shortLabel, maxLines = 1) },
+                            modifier = Modifier.testTag("home_shot_${st.shortLabel.lowercase().replace(' ', '_')}")
                         )
                     }
                 }

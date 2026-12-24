@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
@@ -245,7 +246,7 @@ fun SandboxScreen(
                 // Active solution trajectories
                 if (sol is ShotSolution.Valid) {
                     // Extended line
-                    val extA = toPx(if (sol.shotType == ShotType.EPIC || sol.shotType == ShotType.KICK) sol.cueStart else sol.ghostBall)
+                    val extA = toPx(if (sol.shotType == ShotType.EPIC || sol.shotType == ShotType.KICK || sol.shotType == ShotType.KICK_2B) sol.cueStart else sol.ghostBall)
                     val extB = toPx(sol.extendedAimEnd)
                     drawLine(
                         color = CueCyan.copy(alpha = 0.55f),
@@ -256,7 +257,7 @@ fun SandboxScreen(
                     )
                     // Cue segments
                     sol.cueSegments.forEachIndexed { idx, (a, b) ->
-                        val isEpicBounce = sol.shotType == ShotType.EPIC && idx > 0
+                        val isEpicBounce = (sol.shotType == ShotType.EPIC || sol.shotType == ShotType.KICK_2B) && idx > 0
                         drawLine(
                             color = if (isEpicBounce) EpicViolet else CueCyan,
                             start = toPx(a),
@@ -324,16 +325,19 @@ fun SandboxScreen(
                 modifier = Modifier.padding(12.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Text("Shot Type (4 Modes)", style = MaterialTheme.typography.titleSmall)
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("Shot Type (5 Modes)", style = MaterialTheme.typography.titleSmall)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
                     ShotType.entries.forEach { st ->
                         FilterChip(
                             selected = state.shotType == st,
                             onClick = { onShotType(st) },
-                            label = { Text(st.shortLabel) },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("sandbox_shot_${st.shortLabel.lowercase()}")
+                            label = { Text(st.shortLabel, maxLines = 1) },
+                            modifier = Modifier.testTag("sandbox_shot_${st.shortLabel.lowercase().replace(' ', '_')}")
                         )
                     }
                 }

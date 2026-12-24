@@ -316,7 +316,7 @@ class GuidelineOverlayView(context: Context) : View(context) {
 
         // Extended aiming line (drawn behind primary paths)
         if (extendedGuidelines) {
-            val extOrigin = if (sol.shotType == ShotType.EPIC || sol.shotType == ShotType.KICK) {
+            val extOrigin = if (sol.shotType == ShotType.EPIC || sol.shotType == ShotType.KICK || sol.shotType == ShotType.KICK_2B) {
                 sol.cueStart
             } else {
                 sol.ghostBall
@@ -349,7 +349,7 @@ class GuidelineOverlayView(context: Context) : View(context) {
         sol.cueSegments.forEachIndexed { idx, (a, b) ->
             val pa = bounds.tableToScreen(a)
             val pb = bounds.tableToScreen(b)
-            if (sol.shotType == ShotType.EPIC && idx > 0) {
+            if ((sol.shotType == ShotType.EPIC || sol.shotType == ShotType.KICK_2B) && idx > 0) {
                 epicHaloPaint.alpha = (alphaScale * 0.62f).toInt()
                 epicLegPaint.alpha = alphaScale
                 canvas.drawLine(pa.x, pa.y, pb.x, pb.y, epicHaloPaint)
@@ -390,7 +390,7 @@ class GuidelineOverlayView(context: Context) : View(context) {
         // Hollow ghost ball circle — exact Plato size (1.00 * BALL_RADIUS)
         val ghostPt = bounds.tableToScreen(sol.ghostBall)
         ringHaloPaint.alpha = (alphaScale * 0.65f).toInt()
-        ghostPaint.color = if (isLocked && sol.shotType != ShotType.KICK && sol.shotType != ShotType.EPIC) {
+        ghostPaint.color = if (isLocked && sol.shotType != ShotType.KICK && sol.shotType != ShotType.KICK_2B && sol.shotType != ShotType.EPIC) {
             Color.argb(alphaScale, 34, 197, 94)
         } else {
             Color.argb(alphaScale, 56, 189, 248)
@@ -404,7 +404,7 @@ class GuidelineOverlayView(context: Context) : View(context) {
         val prefix = if (sol.shotType == ShotType.BANK) "B" else "C"
         sol.cushionContacts.forEachIndexed { idx, contact ->
             val pt = bounds.tableToScreen(contact.point)
-            val isFirstLocked = isLocked && idx == 0 && (sol.shotType == ShotType.KICK || sol.shotType == ShotType.EPIC)
+            val isFirstLocked = isLocked && idx == 0 && (sol.shotType == ShotType.KICK || sol.shotType == ShotType.KICK_2B || sol.shotType == ShotType.EPIC)
             ringHaloPaint.alpha = (alphaScale * 0.72f).toInt()
             bounceRingPaint.color = if (isFirstLocked) {
                 Color.argb(alphaScale, 34, 197, 94)

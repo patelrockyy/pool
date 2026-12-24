@@ -437,10 +437,10 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
             return
         }
         val firstAimPoint = when (sol.shotType) {
-            ShotType.KICK, ShotType.EPIC -> sol.cushionContacts.firstOrNull()?.point ?: sol.ghostBall
+            ShotType.KICK, ShotType.KICK_2B, ShotType.EPIC -> sol.cushionContacts.firstOrNull()?.point ?: sol.ghostBall
             ShotType.NORMAL, ShotType.BANK -> sol.ghostBall
         }
-        val aimLabel = if (sol.shotType == ShotType.KICK || sol.shotType == ShotType.EPIC) "C1" else "GB"
+        val aimLabel = if (sol.shotType == ShotType.KICK || sol.shotType == ShotType.KICK_2B || sol.shotType == ShotType.EPIC) "C1" else "GB"
         val screenScaleX = captureManager.realWidthPx.toFloat() / rawBounds.frameWidthPx.coerceAtLeast(1).toFloat()
         val det = withContext(Dispatchers.Default) {
             val frame = captureManager.captureLatestFrame() ?: return@withContext null

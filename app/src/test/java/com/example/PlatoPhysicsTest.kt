@@ -40,7 +40,7 @@ class PlatoPhysicsTest {
         assertEquals(0.0266f, TableGeometry.BALL_RADIUS, 1e-4f)
         assertEquals(6, PocketId.ALL.size)
         assertEquals(5, SpinPreset.entries.size)
-        assertEquals(4, ShotType.entries.size)
+        assertEquals(5, ShotType.entries.size)
     }
 
     @Test
@@ -974,8 +974,84 @@ class PlatoPhysicsTest {
         val target = DetectedBall(5, Vec2(0.50f, 0.25f), group = BallGroup.SOLID)
         val sol = solver.solve(cue, target, listOf(cue, target), PocketId.BOTTOM_RIGHT, ShotType.EPIC, SpinPreset.SPIN_NONE)
         if (sol is ShotSolution.Valid) {
-            assertEquals(3, sol.cushionContacts.size)
+            assertTrue("Epic must hit 3 or 4 cushions, got ${sol.cushionContacts.size}", sol.cushionContacts.size in 3..4)
+            assertTrue("Epic must hit at least 3 distinct walls", sol.cushionContacts.map { it.edge }.toSet().size >= 3)
             assertTrue("Epic cut angle must stay <= 73°, got ${sol.cutAngleDeg}°", sol.cutAngleDeg <= 73f)
+        }
+    }
+
+    @Test
+    fun `cue ball with thick white aim line and cue stick still beats face-on striped purple ball`() {
+        val w = 540
+        val h = 1170
+        val felt = ColorMath.packArgb(255, 75, 155, 68)
+        val white = ColorMath.packArgb(255, 250, 251, 245)
+        val darkEdge = ColorMath.packArgb(255, 50, 72, 48)
+        val purple = ColorMath.packArgb(255, 108, 62, 168)
+        val px = IntArray(w * h) { felt }
+        val bounds = TableScreenBounds(96f, 274f, 444f, 964f, w, h)
+
+        fun drawDisc(cx: Int, cy: Int, r: Int, color: Int) {
+            for (y in (cy - r)..(cy + r)) {
+                for (x in (cx - r)..(cx + r)) {
+                    if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= r * r && x in 0 until w && y in 0 until h) {
+                        px[y * w + x] = color
+                    }
+                }
+            }
+        }
+
+        // Real cue ball at (174, 429) with BOTH a 4px outlined white aim line to the right
+        // and a 4px ivory cue stick to the left (matches Screenshot_20261223 half-res profile)
+        drawDisc(174, 429, 9, white)
+        for (x in 181..270) {
+            px[427 * w + x] = darkEdge
+            px[428 * w + x] = white
+            px[429 * w + x] = white
+            px[430 * w + x] = darkEdge
+        }
+        for (x in 98..167) {
+            px[427 * w + x] = darkEdge
+            px[428 * w + x] = white
+            px[429 * w + x] = ColorMath.packArgb(255, 220, 214, 198)
+            px[430 * w + x] = ColorMath.packArgb(255, 128, 118, 96)
+        }
+
+        // Face-on striped purple #3 ball (large white center disc, purple OUTER ring)
+        drawDisc(328, 826, 9, purple)
+        drawDisc(328, 826, 6, white)
+
+        val balls = BallDetector().detectBalls(PixelFrame(w, h, px), bounds, GameMode.EIGHT_BALL)
+        assertEquals("Both cue ball and face-on purple stripe must be detected, got $balls", 2, balls.size)
+        val cue = balls.firstOrNull { it.id == 0 }
+        assertNotNull("Cue ball id=0 must be found despite aim line & cue stick", cue)
+        val cuePx = bounds.tableToScreen(cue!!.position)
+        assertTrue("Cue ball center must stay near (174, 429), got $cuePx", abs(cuePx.x - 174f) < 4f && abs(cuePx.y - 429f) < 4f)
+        val other = balls.first { it.id != 0 }
+        val otherPx = bounds.tableToScreen(other.position)
+        assertTrue("Purple stripe must be detected as non-cue near (328, 826), got $otherPx", abs(otherPx.x - 328f) < 4f && abs(otherPx.y - 826f) < 4f)
+    }
+
+    @Test
+    fun `two-rail kick shot hits 2 distinct cushions and avoids pockets`() {
+        val cue = DetectedBall(0, Vec2(0.32f, 1.10f), group = BallGroup.CUE)
+        val target = DetectedBall(5, Vec2(0.76f, 0.34f), group = BallGroup.SOLID)
+        val sol = solver.solve(cue, target, listOf(cue, target), PocketId.TOP_RIGHT, ShotType.KICK_2B, SpinPreset.SPIN_NONE)
+        assertTrue("Expected valid 2-rail kick shot, got $sol", sol is ShotSolution.Valid)
+        val valid = sol as ShotSolution.Valid
+        assertEquals("2-rail kick MUST have exactly 2 cushion contacts", 2, valid.cushionContacts.size)
+        assertEquals("2-rail kick MUST hit 2 distinct rails", 2, valid.cushionContacts.map { it.edge }.toSet().size)
+        assertTrue("No kick contact may land near a pocket mouth", valid.cushionContacts.none { TableGeometry.isPointTooCloseToAnyPocket(it.point) })
+        assertEquals(3, valid.cueSegments.size)
+    }
+
+    @Test
+    fun `epic four-rail quads have no consecutive repeats and hit at least 3 distinct walls`() {
+        assertTrue("Expected precomputed 4-rail Epic sequences", ShotSolver.EPIC_FOUR_RAIL_QUADS.isNotEmpty())
+        for (quad in ShotSolver.EPIC_FOUR_RAIL_QUADS) {
+            assertEquals(4, quad.size)
+            assertTrue("No consecutive duplicate rails allowed in $quad", quad[0] != quad[1] && quad[1] != quad[2] && quad[2] != quad[3])
+            assertTrue("Epic 4-rail must hit >= 3 distinct walls in $quad", quad.toSet().size >= 3)
         }
     }
 }

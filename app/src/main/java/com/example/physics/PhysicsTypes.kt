@@ -167,8 +167,9 @@ data class SpinState(
 enum class ShotType(val label: String, val shortLabel: String) {
     NORMAL("Normal", "Normal"),
     KICK("Kick Shot", "Kick"),
+    KICK_2B("Kick (2-Rail)", "Kick 2B"),
     BANK("Bank Shot", "Bank"),
-    EPIC("Epic (3-Rail)", "Epic")
+    EPIC("Epic (3-4 Rail)", "Epic")
 }
 
 enum class GameMode(val shortCode: String, val label: String) {
