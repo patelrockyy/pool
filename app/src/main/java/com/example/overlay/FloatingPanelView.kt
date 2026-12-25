@@ -68,6 +68,7 @@ class FloatingPanelView(
     private var activeDropdown: PopupWindow? = null
     private var lastBallRowKey: String = ""
     private var suggestedPocket: PocketId? = null
+    private var suggestedSpin: SpinPreset? = null
     private var suggestNormalFallback: Boolean = false
     private var dragStartX = 0f
     private var dragStartY = 0f
@@ -129,10 +130,14 @@ class FloatingPanelView(
         header.addView(makeSpacer(2))
 
         tryAltChip = makeMiniAction("TRY", cAmber, Color.BLACK) {
-            if (suggestNormalFallback) {
-                callbacks.onShotTypeSelected(ShotType.NORMAL)
-            } else {
-                suggestedPocket?.let { callbacks.onPocketSelected(it) }
+            when {
+                suggestedPocket != null || suggestedSpin != null -> {
+                    suggestedPocket?.let { callbacks.onPocketSelected(it) }
+                    suggestedSpin?.let { callbacks.onSpinSelected(it) }
+                }
+                suggestNormalFallback -> {
+                    callbacks.onShotTypeSelected(ShotType.NORMAL)
+                }
             }
         }.apply {
             visibility = View.GONE
@@ -299,20 +304,29 @@ class FloatingPanelView(
             pathChip.visibility = View.GONE
         }
 
-        suggestedPocket = (solution as? ShotSolution.Impossible)?.suggestedPocket
-        suggestNormalFallback = solution is ShotSolution.Impossible &&
+        val imp = solution as? ShotSolution.Impossible
+        suggestedPocket = imp?.suggestedPocket
+        suggestedSpin = imp?.suggestedSpin
+        suggestNormalFallback = imp != null &&
             settings.selectedShotType != ShotType.NORMAL &&
             normalFallbackAvailable
         when {
-            suggestNormalFallback -> {
-                tryAltChip.text = "→Nrm"
-                tryAltChip.background = roundedBg(cAccent, dp(6).toFloat(), Color.TRANSPARENT, 0)
+            imp != null && suggestedSpin != null && suggestedPocket == null -> {
+                tryAltChip.text = "→${suggestedSpin!!.shortCode}"
+                tryAltChip.background = roundedBg(cGold, dp(6).toFloat(), Color.TRANSPARENT, 0)
                 tryAltChip.setTextColor(Color.BLACK)
                 tryAltChip.visibility = View.VISIBLE
             }
-            suggestedPocket != null && solution is ShotSolution.Impossible -> {
-                tryAltChip.text = "→${suggestedPocket!!.shortCode}"
+            imp != null && suggestedPocket != null -> {
+                val spinTag = suggestedSpin?.let { "·${it.shortCode}" } ?: ""
+                tryAltChip.text = "→${suggestedPocket!!.shortCode}$spinTag"
                 tryAltChip.background = roundedBg(cAmber, dp(6).toFloat(), Color.TRANSPARENT, 0)
+                tryAltChip.setTextColor(Color.BLACK)
+                tryAltChip.visibility = View.VISIBLE
+            }
+            suggestNormalFallback -> {
+                tryAltChip.text = "→Nrm"
+                tryAltChip.background = roundedBg(cAccent, dp(6).toFloat(), Color.TRANSPARENT, 0)
                 tryAltChip.setTextColor(Color.BLACK)
                 tryAltChip.visibility = View.VISIBLE
             }
@@ -381,12 +395,25 @@ class FloatingPanelView(
                 }
             }
             solution is ShotSolution.Impossible -> {
-                statusLabel.text = if (settings.selectedShotType == ShotType.NORMAL) {
-                    "NO ${solution.requestedPocket.shortCode}"
-                } else {
-                    "NO ${solution.requestedPocket.shortCode} (${settings.selectedShotType.shortLabel})"
+                when {
+                    solution.suggestedSpin != null && solution.suggestedPocket == null -> {
+                        statusLabel.text = "TRY ${solution.suggestedSpin.shortCode}→${solution.requestedPocket.shortCode}"
+                        statusLabel.setTextColor(cGold)
+                    }
+                    solution.suggestedPocket != null -> {
+                        val spinTag = solution.suggestedSpin?.let { " ${it.shortCode}" } ?: ""
+                        statusLabel.text = "NO ${solution.requestedPocket.shortCode} • TRY ${solution.suggestedPocket.shortCode}$spinTag"
+                        statusLabel.setTextColor(cAmber)
+                    }
+                    settings.selectedShotType == ShotType.NORMAL -> {
+                        statusLabel.text = "NO ${solution.requestedPocket.shortCode}"
+                        statusLabel.setTextColor(cCoral)
+                    }
+                    else -> {
+                        statusLabel.text = "NO ${solution.requestedPocket.shortCode} (${settings.selectedShotType.shortLabel})"
+                        statusLabel.setTextColor(cCoral)
+                    }
                 }
-                statusLabel.setTextColor(cCoral)
             }
             else -> {
                 statusLabel.text = "$mode • Ready (${objectBalls.size}b)"
@@ -462,14 +489,19 @@ class FloatingPanelView(
         )
         btnShotDropdown.setTextColor(if (nonNormalShot) Color.BLACK else Color.WHITE)
 
-        // Update inline Spin pills
+        // Update inline Spin pills (highlight suggested alternative spin when available)
         spinButtons.forEach { (sp, tv) ->
             val sel = sp == settings.selectedSpin
+            val isAlt = solution is ShotSolution.Impossible && solution.suggestedSpin == sp
             tv.background = roundedBg(
-                if (sel) cGold else cSurface,
+                when {
+                    sel -> cGold
+                    isAlt -> Color.argb(120, 250, 204, 21)
+                    else -> cSurface
+                },
                 dp(6).toFloat(),
-                Color.TRANSPARENT,
-                0
+                if (isAlt) cGold else Color.TRANSPARENT,
+                if (isAlt) dp(1) else 0
             )
             tv.setTextColor(if (sel) Color.BLACK else Color.WHITE)
         }

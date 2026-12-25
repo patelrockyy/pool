@@ -128,8 +128,15 @@ fun SandboxScreen(
                             style = MaterialTheme.typography.titleSmall,
                             color = BounceCoral
                         )
-                        val hint = sol.suggestedPocket?.let { "Alternative available: ${it.shortCode} (not auto-switched)" }
-                            ?: "All 6 pockets are blocked or unreachable"
+                        val hint = when {
+                            sol.suggestedPocket == null && sol.suggestedSpin != null ->
+                                "Try spin: ${sol.suggestedSpin.label} (${sol.suggestedSpin.shortCode}) — not auto-switched"
+                            sol.suggestedPocket != null && sol.suggestedSpin != null ->
+                                "Alternative available: ${sol.suggestedPocket.shortCode} with ${sol.suggestedSpin.shortCode} spin (not auto-switched)"
+                            sol.suggestedPocket != null ->
+                                "Alternative available: ${sol.suggestedPocket.shortCode} (not auto-switched)"
+                            else -> "All 6 pockets and 5 spins are blocked or unreachable"
+                        }
                         Text(
                             text = hint,
                             style = MaterialTheme.typography.bodySmall,

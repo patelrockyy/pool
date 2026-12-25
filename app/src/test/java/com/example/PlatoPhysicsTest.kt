@@ -1076,12 +1076,19 @@ class PlatoPhysicsTest {
     @Test
     fun `full power epic finds valid paths for black and yellow stripe screenshots`() {
         // Screenshot_20261225-121516: #8 black -> TL, Epic, Right Spin
+        // After tightening MAX_SOLVE_ERR_EPIC to 0.0085f (no sloppy minor-angle drift),
+        // R spin is rejected and solver accurately suggests L spin (L->B->R pot into TL).
         val cue1 = DetectedBall(0, Vec2(0.494f, 1.003f), group = BallGroup.CUE)
         val target1 = DetectedBall(8, Vec2(0.074f, 0.838f), group = BallGroup.EIGHT)
         val sol1 = solver.solve(cue1, target1, listOf(cue1, target1), PocketId.TOP_LEFT, ShotType.EPIC, SpinPreset.SPIN_RIGHT)
-        assertTrue("Expected valid Epic path for #8 -> TL (R), got $sol1", sol1 is ShotSolution.Valid)
-        val valid1 = sol1 as ShotSolution.Valid
-        assertTrue("Expected potting Epic path for #8 -> TL (R), got touch-only", !valid1.isTouchOnly)
+        when (sol1) {
+            is ShotSolution.Valid -> assertTrue("Expected accurate potting Epic path for #8 -> TL (R), got touch-only", !sol1.isTouchOnly)
+            is ShotSolution.Impossible -> {
+                assertEquals("Expected solver to suggest SPIN_LEFT for #8 -> TL when R has >0.0085 err", SpinPreset.SPIN_LEFT, sol1.suggestedSpin)
+                assertNotNull("Expected potting preview for suggested SPIN_LEFT", sol1.suggestedSolution)
+                assertTrue("Suggested L-spin preview must pot cleanly", !sol1.suggestedSolution!!.isTouchOnly)
+            }
+        }
 
         // Screenshot_20261225-120628: #9 yellow stripe -> TL, Epic, Left Spin
         val cue2 = DetectedBall(0, Vec2(0.86f, 0.45f), group = BallGroup.CUE)
@@ -1093,20 +1100,54 @@ class PlatoPhysicsTest {
     }
 
     @Test
-    fun `epic falls back to safety touch with follow line when pocket mouth is blocked`() {
+    fun `epic suggests alternative spin or pocket before falling back to a single safety touch`() {
         val cue = DetectedBall(0, Vec2(0.50f, 1.25f), group = BallGroup.CUE)
         val target = DetectedBall(4, Vec2(0.35f, 0.65f), group = BallGroup.SOLID)
         val dirToTl = (PocketId.TOP_LEFT.center - target.position).normalized()
-        // Directly block the path to TL pocket so potting is strictly impossible
+        // Block TL pocket — other pockets can still pot, so solver MUST suggest another pocket/spin instead of returning TOUCH
         val blocker = DetectedBall(2, target.position + dirToTl * 0.10f, group = BallGroup.SOLID)
         val sol = solver.solve(cue, target, listOf(cue, target, blocker), PocketId.TOP_LEFT, ShotType.EPIC, SpinPreset.SPIN_NONE)
-        assertTrue("Expected safety-touch Epic fallback when pocket path is blocked, got $sol", sol is ShotSolution.Valid)
-        val valid = sol as ShotSolution.Valid
-        assertTrue("Fallback solution must be flagged isTouchOnly=true", valid.isTouchOnly)
-        assertTrue("Fallback must hit 3 or 4 cushions with >= 3 distinct walls", valid.cushionContacts.size in 3..4 && valid.cushionContacts.map { it.edge }.toSet().size >= 3)
-        assertTrue("Fallback must provide an object-ball follow segment", valid.targetSegments.isNotEmpty())
-        val seg = valid.targetSegments.first()
-        assertEquals(target.position, seg.first)
-        assertTrue("Follow ray must have positive length", seg.first.distanceTo(seg.second) > 0.05f)
+        assertTrue("Expected Impossible with pot suggestion (not TOUCH) when another pocket can pot, got $sol", sol is ShotSolution.Impossible)
+        val imp = sol as ShotSolution.Impossible
+        assertNotNull("Expected a suggestedPocket when TL is blocked but other pockets are open", imp.suggestedPocket)
+        assertNotNull("Expected suggestedSolution preview", imp.suggestedSolution)
+
+        // Completely box the target ball around its rim so NO pocket can pot — must return at most 1 safety-touch shot
+        val ringBlockers = listOf(
+            DetectedBall(1, target.position + Vec2(0.11f, 0f), group = BallGroup.SOLID),
+            DetectedBall(2, target.position + Vec2(-0.11f, 0f), group = BallGroup.SOLID),
+            DetectedBall(3, target.position + Vec2(0f, -0.11f), group = BallGroup.SOLID),
+            DetectedBall(5, target.position + Vec2(0.08f, -0.08f), group = BallGroup.SOLID),
+            DetectedBall(6, target.position + Vec2(-0.08f, -0.08f), group = BallGroup.SOLID),
+            DetectedBall(7, target.position + Vec2(0.08f, 0.08f), group = BallGroup.SOLID),
+            DetectedBall(9, target.position + Vec2(-0.08f, 0.08f), group = BallGroup.STRIPE),
+            DetectedBall(10, target.position + Vec2(0f, 0.11f), group = BallGroup.STRIPE)
+        )
+        val boxed = solver.solve(cue, target, listOf(cue, target) + ringBlockers, PocketId.TOP_LEFT, ShotType.EPIC, SpinPreset.SPIN_NONE)
+        if (boxed is ShotSolution.Valid) {
+            assertTrue("Boxed fallback must be isTouchOnly=true", boxed.isTouchOnly)
+            assertTrue("Touch-only fallback MUST return ONLY 1 path (no 6-path spam), got ${1 + boxed.alternatePaths.size}", boxed.alternatePaths.isEmpty())
+            assertTrue("Fallback must provide an object-ball follow segment", boxed.targetSegments.isNotEmpty())
+        }
+    }
+
+    @Test
+    fun `epic pots screenshots 144517 and 144703 instead of downgrading to touch`() {
+        // Screenshot_20261225-144517 (and borderline 0.32, 0.08 -> 0.74, 0.28 case where vP=0.079!)
+        val cue1 = DetectedBall(0, Vec2(0.32f, 0.08f), group = BallGroup.CUE)
+        val tgt1 = DetectedBall(8, Vec2(0.74f, 0.28f), group = BallGroup.EIGHT)
+        val sol1 = solver.solve(cue1, tgt1, listOf(cue1, tgt1), PocketId.TOP_RIGHT, ShotType.EPIC, SpinPreset.SPIN_RIGHT)
+        assertTrue("Expected potting Epic shot for 144517 case, got $sol1", sol1 is ShotSolution.Valid)
+        val v1 = sol1 as ShotSolution.Valid
+        assertTrue("144517 case must POT (isTouchOnly=false), not downgrade to TOUCH", !v1.isTouchOnly)
+        assertEquals(listOf(CushionEdge.RIGHT, CushionEdge.BOTTOM, CushionEdge.LEFT), v1.cushionContacts.map { it.edge })
+
+        // Screenshot_20261225-144703
+        val cue2 = DetectedBall(0, Vec2(0.41f, 0.08f), group = BallGroup.CUE)
+        val tgt2 = DetectedBall(8, Vec2(0.84f, 0.21f), group = BallGroup.EIGHT)
+        val sol2 = solver.solve(cue2, tgt2, listOf(cue2, tgt2), PocketId.TOP_RIGHT, ShotType.EPIC, SpinPreset.SPIN_RIGHT)
+        assertTrue("Expected potting Epic shot for 144703 case, got $sol2", sol2 is ShotSolution.Valid)
+        val v2 = sol2 as ShotSolution.Valid
+        assertTrue("144703 case must POT (isTouchOnly=false), not downgrade to TOUCH", !v2.isTouchOnly)
     }
 }

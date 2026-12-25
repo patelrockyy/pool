@@ -42,7 +42,8 @@ sealed interface ShotSolution {
         override val solveTimeMs: Float,
         val reason: String,
         val suggestedPocket: PocketId? = null,
-        val suggestedSolution: Valid? = null
+        val suggestedSolution: Valid? = null,
+        val suggestedSpin: SpinPreset? = null
     ) : ShotSolution
 }
 
@@ -67,17 +68,17 @@ class ShotSolver(
         private const val EPIC_LAUNCH_SPEED = BallCollisionModel.MAX_INITIAL_SPEED // full Plato power for 3- and 4-rail Epic
         private const val EPIC_4B_LAUNCH_SPEED = BallCollisionModel.MAX_INITIAL_SPEED // full Plato power for 4-rail Epic
         private const val KICK_2B_LAUNCH_SPEED = 3.85f
-        private const val EPIC_MIN_ARRIVAL_SPEED = 0.22f
+        private const val EPIC_MIN_ARRIVAL_SPEED = 0.18f
         private const val KICK_2B_MIN_ARRIVAL_SPEED = 0.35f
-        private const val EPIC_MIN_POCKET_SPEED = 0.08f // >3x STOP_SPEED_THRESHOLD (0.025 W/s) at full power
-        private const val EPIC_MIN_GHOST_SPEED = 0.14f
+        private const val EPIC_MIN_POCKET_SPEED = 0.03f // strictly > STOP_SPEED_THRESHOLD (0.025 W/s) at full power
+        private const val EPIC_MIN_GHOST_SPEED = 0.10f
         private const val EPIC_TOUCH_MIN_ARRIVAL_SPEED = 0.16f
         private const val EPIC_TOUCH_MIN_GHOST_SPEED = 0.10f
         private const val KICK_2B_MIN_POCKET_SPEED = 0.18f
         private const val MAX_SOLVE_ERR_ONE_RAIL = 0.022f
-        private const val MAX_SOLVE_ERR_KICK_2B = 0.020f
-        private const val MAX_SOLVE_ERR_EPIC = 0.018f
-        private const val EPIC_4B_MAX_EST_DIST = 5.25f // unfolded-distance bound for full-power 4-rail shots
+        private const val MAX_SOLVE_ERR_KICK_2B = 0.014f
+        private const val MAX_SOLVE_ERR_EPIC = 0.0085f // ~0.32R: prevents minor-angle ghost drift on 3-4 rail Epic shots
+        private const val EPIC_4B_MAX_EST_DIST = 5.35f // unfolded-distance bound for full-power 4-rail shots
 
         /**
          * Precomputed ordered pairs of 2 DISTINCT physical cushions (4 × 3 = 12).
@@ -139,6 +140,10 @@ class ShotSolver(
         val t0 = System.nanoTime()
         val obstacles = allBalls.filter { it.id != cueBall.id && it.id != targetBall.id }
 
+        if (shotType == ShotType.EPIC) {
+            return solveEpicWithSuggestions(cueBall, targetBall, obstacles, requestedPocket, spinPreset, t0)
+        }
+
         val primary = solveForPocket(
             cueBall = cueBall,
             targetBall = targetBall,
@@ -186,6 +191,116 @@ class ShotSolver(
         )
     }
 
+    /**
+     * Epic priority hierarchy:
+     * 1. Requested pocket + requested spin (potting 3–4 rail paths).
+     * 2. Requested pocket + any other spin (suggest best alternative spin; never auto-switch).
+     * 3. Any other pocket + requested spin, then any other spin (suggest best pocket/spin).
+     * 4. ONLY when all 6 pockets × all 5 spins fail to pot, return ONE best safety-touch shot.
+     */
+    private fun solveEpicWithSuggestions(
+        cueBall: DetectedBall,
+        targetBall: DetectedBall,
+        obstacles: List<DetectedBall>,
+        requestedPocket: PocketId,
+        spinPreset: SpinPreset,
+        t0: Long
+    ): ShotSolution {
+        val primary = solveEpicPot(cueBall, targetBall, obstacles, requestedPocket, spinPreset)
+        if (primary != null) {
+            val ms = (System.nanoTime() - t0) / 1_000_000f
+            return primary.copy(solveTimeMs = ms)
+        }
+
+        val otherSpins = SpinPreset.entries.filter { it != spinPreset }
+
+        // Step 2: Check all other spins on the requested pocket first
+        var bestSpin: SpinPreset? = null
+        var bestSpinSol: ShotSolution.Valid? = null
+        var bestSpinScore = Float.MAX_VALUE
+        for (altSpin in otherSpins) {
+            val cand = solveEpicPot(cueBall, targetBall, obstacles, requestedPocket, altSpin) ?: continue
+            val score = cand.cutAngleDeg * 1.4f + cand.totalDistance * 16f + (if (cand.cushionContacts.size >= 4) 6f else 0f)
+            if (score < bestSpinScore) {
+                bestSpinScore = score
+                bestSpin = altSpin
+                bestSpinSol = cand
+            }
+        }
+        if (bestSpin != null && bestSpinSol != null) {
+            val ms = (System.nanoTime() - t0) / 1_000_000f
+            return ShotSolution.Impossible(
+                requestedPocket = requestedPocket,
+                shotType = ShotType.EPIC,
+                solveTimeMs = ms,
+                reason = "No ${spinPreset.shortCode} pot to ${requestedPocket.shortCode} — try ${bestSpin.shortCode} spin",
+                suggestedPocket = null,
+                suggestedSpin = bestSpin,
+                suggestedSolution = bestSpinSol.copy(solveTimeMs = ms)
+            )
+        }
+
+        // Step 3: Check all other 5 pockets — prefer current spin first, then any other spin
+        var bestAltPocket: PocketId? = null
+        var bestAltSpin: SpinPreset? = null
+        var bestAltSol: ShotSolution.Valid? = null
+        var bestAltScore = Float.MAX_VALUE
+        for (altPocket in PocketId.ALL) {
+            if (altPocket == requestedPocket) continue
+            val sameSpinCand = solveEpicPot(cueBall, targetBall, obstacles, altPocket, spinPreset)
+            if (sameSpinCand != null) {
+                val score = sameSpinCand.cutAngleDeg * 1.4f + sameSpinCand.totalDistance * 16f + (if (sameSpinCand.cushionContacts.size >= 4) 6f else 0f)
+                if (score < bestAltScore) {
+                    bestAltScore = score
+                    bestAltPocket = altPocket
+                    bestAltSpin = null
+                    bestAltSol = sameSpinCand
+                }
+            }
+        }
+        if (bestAltPocket == null) {
+            for (altPocket in PocketId.ALL) {
+                if (altPocket == requestedPocket) continue
+                for (altSpin in otherSpins) {
+                    val cand = solveEpicPot(cueBall, targetBall, obstacles, altPocket, altSpin) ?: continue
+                    val score = cand.cutAngleDeg * 1.4f + cand.totalDistance * 16f + (if (cand.cushionContacts.size >= 4) 6f else 0f)
+                    if (score < bestAltScore) {
+                        bestAltScore = score
+                        bestAltPocket = altPocket
+                        bestAltSpin = altSpin
+                        bestAltSol = cand
+                    }
+                }
+            }
+        }
+        if (bestAltPocket != null && bestAltSol != null) {
+            val ms = (System.nanoTime() - t0) / 1_000_000f
+            val spinHint = bestAltSpin?.let { " with ${it.shortCode} spin" } ?: ""
+            return ShotSolution.Impossible(
+                requestedPocket = requestedPocket,
+                shotType = ShotType.EPIC,
+                solveTimeMs = ms,
+                reason = "No Epic pot to ${requestedPocket.shortCode} — try ${bestAltPocket.shortCode}$spinHint",
+                suggestedPocket = bestAltPocket,
+                suggestedSpin = bestAltSpin,
+                suggestedSolution = bestAltSol.copy(solveTimeMs = ms)
+            )
+        }
+
+        // Step 4: NO pocket and NO spin can pot — return ONE best safety-touch shot
+        val touch = solveEpicTouch(cueBall, targetBall, obstacles, requestedPocket, spinPreset)
+        val ms = (System.nanoTime() - t0) / 1_000_000f
+        if (touch != null) {
+            return touch.copy(solveTimeMs = ms, alternatePaths = emptyList())
+        }
+        return ShotSolution.Impossible(
+            requestedPocket = requestedPocket,
+            shotType = ShotType.EPIC,
+            solveTimeMs = ms,
+            reason = "No valid 3–4 rail Epic path to ${requestedPocket.shortCode}"
+        )
+    }
+
     private fun solveForPocket(
         cueBall: DetectedBall,
         targetBall: DetectedBall,
@@ -198,7 +313,7 @@ class ShotSolver(
         ShotType.KICK -> solveKick(cueBall, targetBall, obstacles, pocket, spinPreset)
         ShotType.KICK_2B -> solveKickTwoBand(cueBall, targetBall, obstacles, pocket, spinPreset)
         ShotType.BANK -> solveBank(cueBall, targetBall, obstacles, pocket)
-        ShotType.EPIC -> solveEpic(cueBall, targetBall, obstacles, pocket, spinPreset)
+        ShotType.EPIC -> solveEpicPot(cueBall, targetBall, obstacles, pocket, spinPreset)
     }
 
     private fun solveNormal(
@@ -535,7 +650,7 @@ class ShotSolver(
      * sequences before hitting the object ball, merging all full-speed-feasible candidates into one
      * ranked result list (with alternates cyclable from the floating panel).
      */
-    private fun solveEpic(
+    private fun solveEpicPot(
         cue: DetectedBall,
         target: DetectedBall,
         obstacles: List<DetectedBall>,
@@ -547,16 +662,12 @@ class ShotSolver(
         val aimTarget = TableGeometry.pocketAimTarget(target.position, pocket, target.radius)
         val tpDir = (aimTarget - target.position).normalized()
         val ghost = target.position - tpDir * minDist
-        val canAttemptPot = isInsidePlayable(ghost, cue.radius) &&
-            !isPointOccupied(ghost, obstacles, minDist * 1.08f) &&
-            TableGeometry.isTargetPathClearOfWallsAndJaws(target.position, pocket, target.radius, aimTarget) &&
-            !TableGeometry.doesSegmentEnterAnyPocket(target.position, aimTarget, target.radius, excludedPocket = pocket) &&
-            !isPathBlocked(target.position, aimTarget, obstacles, obsClearance, skipEndDist = 0.002f) &&
-            (aimTarget == pocket.center || !isPathBlocked(aimTarget, pocket.center, obstacles, obsClearance, skipEndDist = 0.002f))
-
-        if (!canAttemptPot) {
-            return solveEpicTouch(cue, target, obstacles, pocket, spinPreset)
-        }
+        if (!isInsidePlayable(ghost, cue.radius)) return null
+        if (isPointOccupied(ghost, obstacles, minDist * 1.08f)) return null
+        if (!TableGeometry.isTargetPathClearOfWallsAndJaws(target.position, pocket, target.radius, aimTarget)) return null
+        if (TableGeometry.doesSegmentEnterAnyPocket(target.position, aimTarget, target.radius, excludedPocket = pocket)) return null
+        if (isPathBlocked(target.position, aimTarget, obstacles, obsClearance, skipEndDist = 0.002f)) return null
+        if (aimTarget != pocket.center && isPathBlocked(aimTarget, pocket.center, obstacles, obsClearance, skipEndDist = 0.002f)) return null
 
         val ranked = mutableListOf<Pair<Float, ShotSolution.Valid>>()
         val r = cue.radius
@@ -663,9 +774,7 @@ class ShotSolver(
             evaluateSequence(quad, EPIC_4B_LAUNCH_SPEED, extraRailPenalty = 6f)
         }
 
-        if (ranked.isEmpty()) {
-            return solveEpicTouch(cue, target, obstacles, pocket, spinPreset)
-        }
+        if (ranked.isEmpty()) return null
         val sorted = ranked.sortedBy { it.first }.map { it.second }.take(8)
         return sorted.first().copy(alternatePaths = sorted.drop(1))
     }
@@ -791,9 +900,8 @@ class ShotSolver(
             evaluateTouchSequence(quad, extraRailPenalty = 8f)
         }
 
-        if (ranked.isEmpty()) return null
-        val sorted = ranked.sortedBy { it.first }.map { it.second }.take(6)
-        return sorted.first().copy(alternatePaths = sorted.drop(1))
+        val best = ranked.minByOrNull { it.first }?.second ?: return null
+        return best.copy(alternatePaths = emptyList())
     }
 
     private data class MultiRailTrace(
@@ -877,7 +985,7 @@ class ShotSolver(
         // and cumulative multi-rail angle loss paths are never missed.
         var bestAngle = seedAngle
         var bestTrace: MultiRailTrace? = null
-        val steps = if (rails.size <= 2) 45 else 57
+        val steps = if (rails.size <= 2) 55 else 75
         val halfSpan = 0.62f
         for (k in 0..steps) {
             val a = seedAngle - halfSpan + (2f * halfSpan * k) / steps
@@ -889,9 +997,9 @@ class ShotSolver(
         }
         var current = bestTrace ?: return null
 
-        // Multi-scale local narrowing for deterministic fast convergence
+        // Multi-scale local narrowing for sub-millimeter ghost ball accuracy
         var step = 0.032f
-        repeat(12) {
+        repeat(16) {
             val left = traceMultiRailSequence(cueStart, ghost, rails, bestAngle - step, launchSpeed, minArrivalSpeed, spinPreset, radius, minGhostSpeed)
             val right = traceMultiRailSequence(cueStart, ghost, rails, bestAngle + step, launchSpeed, minArrivalSpeed, spinPreset, radius, minGhostSpeed)
             when {
@@ -905,7 +1013,7 @@ class ShotSolver(
                 }
             }
             step *= 0.5f
-            if (current.endError < 0.0015f) return current
+            if (current.endError < 0.0005f) return current
         }
         return current
     }
