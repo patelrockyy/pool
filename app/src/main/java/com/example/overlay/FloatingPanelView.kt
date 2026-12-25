@@ -13,7 +13,6 @@ import android.view.View
 import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.PopupWindow
-import android.widget.SeekBar
 import android.widget.TextView
 import com.example.data.HelperSettings
 import com.example.physics.DetectedBall
@@ -37,16 +36,14 @@ interface FloatingPanelCallbacks {
     fun onToggleGuidelines()
     fun onToggleAutoDetect()
     fun onToggleAlignCheck()
-    fun onToggleGameMode()
-    fun onResizeDelta(deltaDp: Int)
-    fun onOpacityChanged(opacity: Float)
     fun onCyclePathClicked()
 }
 
 /**
  * Ultra-compact draggable top floating control strip designed to fit entirely in the
  * upper non-table header area of Plato Pool (~100dp tall collapsed, zero table obstruction).
- * Optional utilities (Lines, Auto, 8B/9B, Size, Opacity) live inside the collapsible ⚙ drawer.
+ * Optional toggles (Lines, Auto, Chk) live inside the collapsible ⚙ drawer; game mode,
+ * width, and opacity are configured in the main app settings screen.
  */
 @SuppressLint("ViewConstructor")
 class FloatingPanelView(
@@ -66,8 +63,6 @@ class FloatingPanelView(
     private val btnShowHide: TextView
     private val btnAuto: TextView
     private val btnAlign: TextView
-    private val btnMode: TextView
-    private val opacityBar: SeekBar
 
     private var optionsExpanded = false
     private var activeDropdown: PopupWindow? = null
@@ -266,48 +261,15 @@ class FloatingPanelView(
                 bottomMargin = dp(3)
             }
         }
-        btnShowHide = makeGridButton("Lines: ON", weight = 1.1f) { callbacks.onToggleGuidelines() }
-        btnAuto = makeGridButton("Auto: ON", weight = 1.0f) { callbacks.onToggleAutoDetect() }
-        btnAlign = makeGridButton("Chk: ON", weight = 1.0f) { callbacks.onToggleAlignCheck() }
-        btnMode = makeGridButton("8B", weight = 0.65f) { callbacks.onToggleGameMode() }
+        btnShowHide = makeGridButton("Lines: ON", weight = 1f) { callbacks.onToggleGuidelines() }
+        btnAuto = makeGridButton("Auto: ON", weight = 1f) { callbacks.onToggleAutoDetect() }
+        btnAlign = makeGridButton("Chk: ON", weight = 1f) { callbacks.onToggleAlignCheck() }
         utilRow.addView(btnShowHide)
-        utilRow.addView(makeSpacer(2))
+        utilRow.addView(makeSpacer(3))
         utilRow.addView(btnAuto)
-        utilRow.addView(makeSpacer(2))
+        utilRow.addView(makeSpacer(3))
         utilRow.addView(btnAlign)
-        utilRow.addView(makeSpacer(2))
-        utilRow.addView(btnMode)
-        utilRow.addView(makeSpacer(2))
-        utilRow.addView(makeMiniAction("W–", cSurface, Color.WHITE) { callbacks.onResizeDelta(-20) })
-        utilRow.addView(makeSpacer(2))
-        utilRow.addView(makeMiniAction("W+", cSurface, Color.WHITE) { callbacks.onResizeDelta(+20) })
         optionsDrawer.addView(utilRow)
-
-        val opRow = LinearLayout(context).apply {
-            orientation = HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            layoutParams = LayoutParams(LayoutParams.MATCH_PARENT, dp(22))
-        }
-        opRow.addView(TextView(context).apply {
-            text = "Opacity"
-            setTextColor(Color.argb(185, 203, 213, 225))
-            setTextSize(TypedValue.COMPLEX_UNIT_SP, 9.5f)
-            includeFontPadding = false
-        })
-        opacityBar = SeekBar(context).apply {
-            max = 65 // maps 0..65 -> 0.35..1.00
-            progress = 55
-            layoutParams = LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
-                    if (fromUser) callbacks.onOpacityChanged(0.35f + progress / 100f)
-                }
-                override fun onStartTrackingTouch(seekBar: SeekBar?) {}
-                override fun onStopTrackingTouch(seekBar: SeekBar?) {}
-            })
-        }
-        opRow.addView(opacityBar)
-        optionsDrawer.addView(opRow)
         addView(optionsDrawer)
     }
 
@@ -400,17 +362,22 @@ class FloatingPanelView(
                 val pwrText = if (solution.cushionContacts.isNotEmpty()) {
                     " P${(solution.recommendedPower01 * 100f).toInt()}%"
                 } else ""
+                val labelTarget = if (solution.isTouchOnly) {
+                    "TOUCH #${solution.targetBall.id}"
+                } else {
+                    "#${solution.targetBall.id}→${solution.requestedPocket.shortCode}"
+                }
                 if (alignmentResult != null) {
                     val absDeg = kotlin.math.abs(alignmentResult.deltaDeg)
                     val dir = if (alignmentResult.deltaDeg >= 0f) "↻" else "↺"
                     val pxStr = "%.1f".format(alignmentResult.lateralErrorPx)
                     statusLabel.typeface = Typeface.MONOSPACE
-                    statusLabel.text = "$dir${"%.1f".format(absDeg)}° (${pxStr}px) • #${solution.targetBall.id}→${solution.requestedPocket.shortCode}$pwrText"
+                    statusLabel.text = "$dir${"%.1f".format(absDeg)}° (${pxStr}px) • $labelTarget$pwrText"
                     statusLabel.setTextColor(if (absDeg < 1.0f) cEmerald else cAmber)
                 } else {
                     statusLabel.typeface = Typeface.DEFAULT_BOLD
-                    statusLabel.text = "#${solution.targetBall.id}→${solution.requestedPocket.shortCode}$railText ${"%.0f".format(solution.cutAngleDeg)}°$pwrText"
-                    statusLabel.setTextColor(cEmerald)
+                    statusLabel.text = "$labelTarget$railText ${"%.0f".format(solution.cutAngleDeg)}°$pwrText"
+                    statusLabel.setTextColor(if (solution.isTouchOnly) cAmber else cEmerald)
                 }
             }
             solution is ShotSolution.Impossible -> {
@@ -518,13 +485,6 @@ class FloatingPanelView(
         btnAlign.text = if (alignCheckEnabled) "Chk: ON" else "Chk: OFF"
         btnAlign.background = roundedBg(if (alignCheckEnabled) cEmerald else cSurface, dp(6).toFloat(), Color.TRANSPARENT, 0)
         btnAlign.setTextColor(if (alignCheckEnabled) Color.BLACK else Color.WHITE)
-
-        btnMode.text = settings.gameMode.shortCode
-
-        val expectedProg = ((settings.overlayOpacity - 0.35f) * 100f).toInt().coerceIn(0, 65)
-        if (opacityBar.progress != expectedProg) {
-            opacityBar.progress = expectedProg
-        }
     }
 
     private fun makeGridButton(label: String, weight: Float, onClick: () -> Unit): TextView = TextView(context).apply {

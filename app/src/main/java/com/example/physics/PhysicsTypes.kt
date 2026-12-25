@@ -282,8 +282,8 @@ object TableGeometry {
         } else {
             // Side pocket (ML / MR): must enter from an angle steep enough to clear BOTH jaw tips
             val absNx = kotlin.math.abs(dir.x)
-            if (absNx < 0.30f) return false // nearly parallel to side rail -> always hits jaw
-            val jawClearance = ballRadius * 0.85f
+            if (absNx < 0.24f) return false // nearly parallel to side rail -> always hits jaw
+            val jawClearance = ballRadius * 0.68f
             val (da, ta) = TableScreenBounds.distanceToSegment(jawA, start, targetPoint)
             if (ta in 0.02f..0.98f && da < jawClearance) return false
             val (db, tb) = TableScreenBounds.distanceToSegment(jawB, start, targetPoint)
@@ -303,17 +303,39 @@ object TableGeometry {
     }
 
     /**
-     * Adjusts corner pocket aim target slightly inward inside the capture mouth when a target ball
-     * hugs a cushion rail, so legal rail-cut shots slide into the corner pocket instead of being
-     * falsely rejected for clipping the cushion wall behind pocket.center.
+     * Adjusts pocket aim target slightly inside the capture mouth when a target ball hugs a
+     * cushion rail or approaches a side pocket (ML/MR) at an angle, so legal shots slide cleanly
+     * into the pocket instead of being falsely rejected for clipping a jaw edge.
      */
     fun pocketAimTarget(
         start: Vec2,
         pocket: PocketId,
         ballRadius: Float = BALL_RADIUS
     ): Vec2 {
-        if (!pocket.isCorner) return pocket.center
         if (isTargetPathClearOfWallsAndJaws(start, pocket, ballRadius, pocket.center)) return pocket.center
+
+        if (!pocket.isCorner) {
+            val isLeft = pocket == PocketId.MIDDLE_LEFT
+            val railX = if (isLeft) 0f else WIDTH
+            val inwardX = if (isLeft) ballRadius * 0.35f else -ballRadius * 0.35f
+            val dyOffsets = listOf(0.012f, -0.012f, 0.020f, -0.020f, 0.026f, -0.026f)
+            val candidates = buildList {
+                for (dy in dyOffsets) {
+                    add(Vec2(pocket.center.x, pocket.center.y + dy))
+                }
+                for (dy in listOf(0f, 0.012f, -0.012f, 0.020f, -0.020f)) {
+                    add(Vec2(railX + inwardX, pocket.center.y + dy))
+                }
+            }
+            for (c in candidates) {
+                if (c.distanceTo(pocket.center) <= pocket.captureRadius * 0.90f &&
+                    isTargetPathClearOfWallsAndJaws(start, pocket, ballRadius, c)
+                ) {
+                    return c
+                }
+            }
+            return pocket.center
+        }
 
         val isLeft = pocket == PocketId.TOP_LEFT || pocket == PocketId.BOTTOM_LEFT
         val isTop = pocket == PocketId.TOP_LEFT || pocket == PocketId.TOP_RIGHT
@@ -367,7 +389,8 @@ object TableGeometry {
                 if (cornerDist < CORNER_POCKET_JAW_OFFSET + ballRadius + extraMargin) return true
                 if (point.distanceTo(pocket.center) < pocket.captureRadius * 1.32f) return true
             } else {
-                if (point.distanceTo(pocket.center) < SIDE_POCKET_HALF_OPENING + ballRadius + extraMargin) return true
+                val sideMargin = extraMargin * 0.5f
+                if (point.distanceTo(pocket.center) < SIDE_POCKET_HALF_OPENING + ballRadius + sideMargin) return true
             }
         }
         return false

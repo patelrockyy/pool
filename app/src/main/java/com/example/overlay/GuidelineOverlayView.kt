@@ -88,11 +88,11 @@ class GuidelineOverlayView(context: Context) : View(context) {
         color = Color.argb(255, 34, 197, 94) // Neon Emerald when Plato's white line matches
     }
 
-    private val detectedRayPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val touchFollowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
-        color = Color.argb(155, 251, 146, 60)
-        pathEffect = DashPathEffect(floatArrayOf(10f, 8f), 0f)
+        color = Color.argb(240, 251, 146, 60) // Amber dashed safety-touch object-ball follow line
+        pathEffect = DashPathEffect(floatArrayOf(12f, 9f), 0f)
     }
 
     private val epicHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -213,7 +213,7 @@ class GuidelineOverlayView(context: Context) : View(context) {
         cueLinePaint.strokeWidth = lineWidthPx
         lockedLinePaint.strokeWidth = lineWidthPx * 1.1f
         cueBorderPaint.strokeWidth = borderWidthPx
-        detectedRayPaint.strokeWidth = (lineWidthPx * 0.85f).coerceAtLeast(1.6f)
+        touchFollowPaint.strokeWidth = (lineWidthPx * 1.0f).coerceAtLeast(2.0f)
         epicHaloPaint.strokeWidth = (lineWidthPx * 1.65f).coerceAtLeast(3.4f)
         epicLegPaint.strokeWidth = lineWidthPx * 1.05f
         extendedHaloPaint.strokeWidth = (lineWidthPx * 1.55f).coerceAtLeast(3.0f)
@@ -329,18 +329,6 @@ class GuidelineOverlayView(context: Context) : View(context) {
             canvas.drawLine(pExtA.x, pExtA.y, pExtB.x, pExtB.y, extendedPaint)
         }
 
-        // Trial alignment overlay: subtle dashed amber/coral line showing Plato's detected white ray
-        if (align != null && !isLocked) {
-            val pCue = bounds.tableToScreen(sol.cueStart)
-            val pDet = bounds.tableToScreen(align.detectedRayEndTable)
-            detectedRayPaint.color = if (align.status == AlignmentStatus.CLOSE) {
-                Color.argb((alphaScale * 0.72f).toInt(), 251, 191, 36)
-            } else {
-                Color.argb((alphaScale * 0.72f).toInt(), 251, 113, 133)
-            }
-            canvas.drawLine(pCue.x, pCue.y, pDet.x, pDet.y, detectedRayPaint)
-        }
-
         // Cue segments — first leg from cue ball is intentionally THINNER than Plato's white aiming line
         // with a super subtle halo so both edges of Plato's white line stay visible around our centerline.
         val activeCuePaint = if (isLocked) lockedLinePaint else cueLinePaint
@@ -373,14 +361,14 @@ class GuidelineOverlayView(context: Context) : View(context) {
             }
         }
 
-        // Target segments
+        // Target segments (dashed amber follow ray for touch-only safety Epic shots)
         sol.targetSegments.forEachIndexed { idx, (a, b) ->
             val pa = bounds.tableToScreen(a)
             val pb = bounds.tableToScreen(b)
-            val paint = if (sol.shotType == ShotType.BANK && idx > 0) {
-                bankReboundPaint.apply { alpha = alphaScale }
-            } else {
-                targetLinePaint.apply { alpha = alphaScale }
+            val paint = when {
+                sol.isTouchOnly -> touchFollowPaint.apply { alpha = alphaScale }
+                sol.shotType == ShotType.BANK && idx > 0 -> bankReboundPaint.apply { alpha = alphaScale }
+                else -> targetLinePaint.apply { alpha = alphaScale }
             }
             cueBorderPaint.alpha = (alphaScale * 0.45f).toInt()
             canvas.drawLine(pa.x, pa.y, pb.x, pb.y, cueBorderPaint)
@@ -390,10 +378,10 @@ class GuidelineOverlayView(context: Context) : View(context) {
         // Hollow ghost ball circle — exact Plato size (1.00 * BALL_RADIUS)
         val ghostPt = bounds.tableToScreen(sol.ghostBall)
         ringHaloPaint.alpha = (alphaScale * 0.65f).toInt()
-        ghostPaint.color = if (isLocked && sol.shotType != ShotType.KICK && sol.shotType != ShotType.KICK_2B && sol.shotType != ShotType.EPIC) {
-            Color.argb(alphaScale, 34, 197, 94)
-        } else {
-            Color.argb(alphaScale, 56, 189, 248)
+        ghostPaint.color = when {
+            sol.isTouchOnly -> Color.argb(alphaScale, 251, 146, 60)
+            isLocked && sol.shotType != ShotType.KICK && sol.shotType != ShotType.KICK_2B && sol.shotType != ShotType.EPIC -> Color.argb(alphaScale, 34, 197, 94)
+            else -> Color.argb(alphaScale, 56, 189, 248)
         }
         canvas.drawCircle(ghostPt.x, ghostPt.y, ballRadPx, ringHaloPaint)
         canvas.drawCircle(ghostPt.x, ghostPt.y, ballRadPx, ghostPaint)

@@ -798,23 +798,6 @@ class AssistantForegroundService : Service(), FloatingPanelCallbacks {
         renderViewsOnly()
     }
 
-    override fun onToggleGameMode() {
-        scope.launch {
-            val next = if (currentSettings.gameMode == GameMode.EIGHT_BALL) GameMode.NINE_BALL else GameMode.EIGHT_BALL
-            settingsRepo.update { it.copy(gameMode = next) }
-        }
-    }
-
-    override fun onResizeDelta(deltaDp: Int) {
-        scope.launch {
-            settingsRepo.update { it.copy(floatingPanelWidthDp = (it.floatingPanelWidthDp + deltaDp).coerceIn(240, 380)) }
-        }
-    }
-
-    override fun onOpacityChanged(opacity: Float) {
-        scope.launch { settingsRepo.update { it.copy(overlayOpacity = opacity.coerceIn(0.35f, 1.0f)) } }
-    }
-
     override fun onCyclePathClicked() {
         val base = currentSolution as? ShotSolution.Valid ?: return
         val total = 1 + base.alternatePaths.size

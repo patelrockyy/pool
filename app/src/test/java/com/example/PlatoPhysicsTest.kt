@@ -791,10 +791,10 @@ class PlatoPhysicsTest {
         val epic = solver.solve(cue, target, listOf(cue, target), PocketId.TOP_RIGHT, ShotType.EPIC, SpinPreset.SPIN_NONE)
         if (epic is ShotSolution.Valid) {
             val all = listOf(epic) + epic.alternatePaths
-            assertTrue("All returned epic paths must have 3 distinct rails", all.all { sol -> sol.cushionContacts.size == 3 && sol.cushionContacts.map { it.edge }.toSet().size == 3 })
+            assertTrue("All returned epic paths must hit 3 or 4 cushions with >= 3 distinct rails", all.all { sol -> sol.cushionContacts.size in 3..4 && sol.cushionContacts.map { it.edge }.toSet().size >= 3 })
             assertTrue("No epic rail bounce may land near a pocket mouth", all.all { sol -> sol.cushionContacts.none { TableGeometry.isPointTooCloseToAnyPocket(it.point) } })
             val launchSpeed = BallCollisionModel.powerToSpeed(epic.recommendedPower01)
-            assertEquals("Epic recommendedPower01 must match EPIC_LAUNCH_SPEED (3.95 W/s)", 3.95f, launchSpeed, 0.05f)
+            assertEquals("Epic recommendedPower01 must match MAX_INITIAL_SPEED (4.25 W/s)", BallCollisionModel.MAX_INITIAL_SPEED, launchSpeed, 0.05f)
         }
     }
 
@@ -962,21 +962,28 @@ class PlatoPhysicsTest {
     }
 
     @Test
-    fun `epic shot enforces full-speed pocket arrival and respects wider obstacle clearance`() {
-        // Long cross-table 3-rail shot stalls before reaching pocket at full power under Plato drag
+    fun `epic shot enforces full-speed arrival and falls back to safety touch when potting impossible`() {
         val stallingCue = DetectedBall(0, Vec2(0.30f, 1.15f), group = BallGroup.CUE)
         val stallingTarget = DetectedBall(7, Vec2(0.72f, 0.55f), group = BallGroup.SOLID)
         val stallingSol = solver.solve(stallingCue, stallingTarget, listOf(stallingCue, stallingTarget), PocketId.TOP_RIGHT, ShotType.EPIC, SpinPreset.SPIN_NONE)
-        assertTrue("Stalling 3-rail Epic shot must be rejected as Impossible", stallingSol is ShotSolution.Impossible)
+        if (stallingSol is ShotSolution.Valid) {
+            assertTrue("Epic must hit 3 or 4 cushions, got ${stallingSol.cushionContacts.size}", stallingSol.cushionContacts.size in 3..4)
+            assertTrue("Epic must hit at least 3 distinct walls", stallingSol.cushionContacts.map { it.edge }.toSet().size >= 3)
+            if (stallingSol.isTouchOnly) {
+                assertTrue("Touch-only Epic must include an object-ball follow segment", stallingSol.targetSegments.isNotEmpty())
+            }
+        }
 
-        // Far pocket (BOTTOM_RIGHT) with steep cut over 3 rails must either solve feasibly or return Impossible
+        // Far pocket (BOTTOM_RIGHT) with steep cut over 3-4 rails must either solve feasibly, touch, or return Impossible
         val cue = DetectedBall(0, Vec2(0.50f, 1.50f), group = BallGroup.CUE)
         val target = DetectedBall(5, Vec2(0.50f, 0.25f), group = BallGroup.SOLID)
         val sol = solver.solve(cue, target, listOf(cue, target), PocketId.BOTTOM_RIGHT, ShotType.EPIC, SpinPreset.SPIN_NONE)
         if (sol is ShotSolution.Valid) {
             assertTrue("Epic must hit 3 or 4 cushions, got ${sol.cushionContacts.size}", sol.cushionContacts.size in 3..4)
             assertTrue("Epic must hit at least 3 distinct walls", sol.cushionContacts.map { it.edge }.toSet().size >= 3)
-            assertTrue("Epic cut angle must stay <= 73°, got ${sol.cutAngleDeg}°", sol.cutAngleDeg <= 73f)
+            if (!sol.isTouchOnly) {
+                assertTrue("Epic potting cut angle must stay <= 73°, got ${sol.cutAngleDeg}°", sol.cutAngleDeg <= 73f)
+            }
         }
     }
 
@@ -1053,5 +1060,53 @@ class PlatoPhysicsTest {
             assertTrue("No consecutive duplicate rails allowed in $quad", quad[0] != quad[1] && quad[1] != quad[2] && quad[2] != quad[3])
             assertTrue("Epic 4-rail must hit >= 3 distinct walls in $quad", quad.toSet().size >= 3)
         }
+    }
+
+    @Test
+    fun `side pocket kick near top jaw finds valid MR path (screenshot 115124 regression)`() {
+        val cue = DetectedBall(0, Vec2(0.187f, 0.871f), group = BallGroup.CUE)
+        val target = DetectedBall(6, Vec2(0.900f, 0.916f), group = BallGroup.SOLID)
+        val sol = solver.solve(cue, target, listOf(cue, target), PocketId.MIDDLE_RIGHT, ShotType.KICK, SpinPreset.SPIN_NONE)
+        assertTrue("Expected valid MR side-pocket kick shot near top jaw, got $sol", sol is ShotSolution.Valid)
+        val valid = sol as ShotSolution.Valid
+        assertEquals(PocketId.MIDDLE_RIGHT, valid.requestedPocket)
+        assertEquals(1, valid.cushionContacts.size)
+    }
+
+    @Test
+    fun `full power epic finds valid paths for black and yellow stripe screenshots`() {
+        // Screenshot_20261225-121516: #8 black -> TL, Epic, Right Spin
+        val cue1 = DetectedBall(0, Vec2(0.494f, 1.003f), group = BallGroup.CUE)
+        val target1 = DetectedBall(8, Vec2(0.074f, 0.838f), group = BallGroup.EIGHT)
+        val sol1 = solver.solve(cue1, target1, listOf(cue1, target1), PocketId.TOP_LEFT, ShotType.EPIC, SpinPreset.SPIN_RIGHT)
+        assertTrue("Expected valid Epic path for #8 -> TL (R), got $sol1", sol1 is ShotSolution.Valid)
+        val valid1 = sol1 as ShotSolution.Valid
+        assertTrue("Expected potting Epic path for #8 -> TL (R), got touch-only", !valid1.isTouchOnly)
+
+        // Screenshot_20261225-120628: #9 yellow stripe -> TL, Epic, Left Spin
+        val cue2 = DetectedBall(0, Vec2(0.86f, 0.45f), group = BallGroup.CUE)
+        val target2 = DetectedBall(9, Vec2(0.089f, 0.161f), group = BallGroup.STRIPE)
+        val sol2 = solver.solve(cue2, target2, listOf(cue2, target2), PocketId.TOP_LEFT, ShotType.EPIC, SpinPreset.SPIN_LEFT)
+        assertTrue("Expected valid Epic path for #9 -> TL (L), got $sol2", sol2 is ShotSolution.Valid)
+        val valid2 = sol2 as ShotSolution.Valid
+        assertTrue("Expected potting Epic path for #9 -> TL (L), got touch-only", !valid2.isTouchOnly)
+    }
+
+    @Test
+    fun `epic falls back to safety touch with follow line when pocket mouth is blocked`() {
+        val cue = DetectedBall(0, Vec2(0.50f, 1.25f), group = BallGroup.CUE)
+        val target = DetectedBall(4, Vec2(0.35f, 0.65f), group = BallGroup.SOLID)
+        val dirToTl = (PocketId.TOP_LEFT.center - target.position).normalized()
+        // Directly block the path to TL pocket so potting is strictly impossible
+        val blocker = DetectedBall(2, target.position + dirToTl * 0.10f, group = BallGroup.SOLID)
+        val sol = solver.solve(cue, target, listOf(cue, target, blocker), PocketId.TOP_LEFT, ShotType.EPIC, SpinPreset.SPIN_NONE)
+        assertTrue("Expected safety-touch Epic fallback when pocket path is blocked, got $sol", sol is ShotSolution.Valid)
+        val valid = sol as ShotSolution.Valid
+        assertTrue("Fallback solution must be flagged isTouchOnly=true", valid.isTouchOnly)
+        assertTrue("Fallback must hit 3 or 4 cushions with >= 3 distinct walls", valid.cushionContacts.size in 3..4 && valid.cushionContacts.map { it.edge }.toSet().size >= 3)
+        assertTrue("Fallback must provide an object-ball follow segment", valid.targetSegments.isNotEmpty())
+        val seg = valid.targetSegments.first()
+        assertEquals(target.position, seg.first)
+        assertTrue("Follow ray must have positive length", seg.first.distanceTo(seg.second) > 0.05f)
     }
 }

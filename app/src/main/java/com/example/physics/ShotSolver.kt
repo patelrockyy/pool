@@ -32,7 +32,8 @@ sealed interface ShotSolution {
         val cutAngleDeg: Float,
         val totalDistance: Float,
         val recommendedPower01: Float,
-        val alternatePaths: List<Valid> = emptyList()
+        val alternatePaths: List<Valid> = emptyList(),
+        val isTouchOnly: Boolean = false
     ) : ShotSolution
 
     data class Impossible(
@@ -63,17 +64,20 @@ class ShotSolver(
         private const val MIN_CUT_DOT = 0.14f // reject > ~81.9° cut on Normal/Kick/Bank
         private const val EPIC_MIN_CUT_DOT = 0.30f // reject > ~72.5° cut on 3-rail Epic
         private const val MIN_RAIL_NORMAL_DIST = 0.020f
-        private const val EPIC_LAUNCH_SPEED = 3.95f
+        private const val EPIC_LAUNCH_SPEED = BallCollisionModel.MAX_INITIAL_SPEED // full Plato power for 3- and 4-rail Epic
         private const val EPIC_4B_LAUNCH_SPEED = BallCollisionModel.MAX_INITIAL_SPEED // full Plato power for 4-rail Epic
         private const val KICK_2B_LAUNCH_SPEED = 3.85f
-        private const val EPIC_MIN_ARRIVAL_SPEED = 0.45f
+        private const val EPIC_MIN_ARRIVAL_SPEED = 0.22f
         private const val KICK_2B_MIN_ARRIVAL_SPEED = 0.35f
-        private const val EPIC_MIN_POCKET_SPEED = 0.22f // target ball must still reach pocket (~9x stop speed) at full power
+        private const val EPIC_MIN_POCKET_SPEED = 0.08f // >3x STOP_SPEED_THRESHOLD (0.025 W/s) at full power
+        private const val EPIC_MIN_GHOST_SPEED = 0.14f
+        private const val EPIC_TOUCH_MIN_ARRIVAL_SPEED = 0.16f
+        private const val EPIC_TOUCH_MIN_GHOST_SPEED = 0.10f
         private const val KICK_2B_MIN_POCKET_SPEED = 0.18f
         private const val MAX_SOLVE_ERR_ONE_RAIL = 0.022f
         private const val MAX_SOLVE_ERR_KICK_2B = 0.020f
         private const val MAX_SOLVE_ERR_EPIC = 0.018f
-        private const val EPIC_4B_MAX_EST_DIST = 4.25f // fast unfolded-distance bound for full-power 4-rail shots
+        private const val EPIC_4B_MAX_EST_DIST = 5.25f // unfolded-distance bound for full-power 4-rail shots
 
         /**
          * Precomputed ordered pairs of 2 DISTINCT physical cushions (4 × 3 = 12).
@@ -543,12 +547,16 @@ class ShotSolver(
         val aimTarget = TableGeometry.pocketAimTarget(target.position, pocket, target.radius)
         val tpDir = (aimTarget - target.position).normalized()
         val ghost = target.position - tpDir * minDist
-        if (!isInsidePlayable(ghost, cue.radius)) return null
-        if (isPointOccupied(ghost, obstacles, minDist * 1.08f)) return null
-        if (!TableGeometry.isTargetPathClearOfWallsAndJaws(target.position, pocket, target.radius, aimTarget)) return null
-        if (TableGeometry.doesSegmentEnterAnyPocket(target.position, aimTarget, target.radius, excludedPocket = pocket)) return null
-        if (isPathBlocked(target.position, aimTarget, obstacles, obsClearance, skipEndDist = 0.002f)) return null
-        if (aimTarget != pocket.center && isPathBlocked(aimTarget, pocket.center, obstacles, obsClearance, skipEndDist = 0.002f)) return null
+        val canAttemptPot = isInsidePlayable(ghost, cue.radius) &&
+            !isPointOccupied(ghost, obstacles, minDist * 1.08f) &&
+            TableGeometry.isTargetPathClearOfWallsAndJaws(target.position, pocket, target.radius, aimTarget) &&
+            !TableGeometry.doesSegmentEnterAnyPocket(target.position, aimTarget, target.radius, excludedPocket = pocket) &&
+            !isPathBlocked(target.position, aimTarget, obstacles, obsClearance, skipEndDist = 0.002f) &&
+            (aimTarget == pocket.center || !isPathBlocked(aimTarget, pocket.center, obstacles, obsClearance, skipEndDist = 0.002f))
+
+        if (!canAttemptPot) {
+            return solveEpicTouch(cue, target, obstacles, pocket, spinPreset)
+        }
 
         val ranked = mutableListOf<Pair<Float, ShotSolution.Valid>>()
         val r = cue.radius
@@ -580,7 +588,8 @@ class ShotSolver(
                 launchSpeed = launchSpeed,
                 minArrivalSpeed = EPIC_MIN_ARRIVAL_SPEED,
                 spinPreset = spinPreset,
-                radius = r
+                radius = r,
+                minGhostSpeed = EPIC_MIN_GHOST_SPEED
             ) ?: return
 
             val (contacts, endError, finalDir, speedAtGhost) = result
@@ -654,8 +663,136 @@ class ShotSolver(
             evaluateSequence(quad, EPIC_4B_LAUNCH_SPEED, extraRailPenalty = 6f)
         }
 
-        if (ranked.isEmpty()) return null
+        if (ranked.isEmpty()) {
+            return solveEpicTouch(cue, target, obstacles, pocket, spinPreset)
+        }
         val sorted = ranked.sortedBy { it.first }.map { it.second }.take(8)
+        return sorted.first().copy(alternatePaths = sorted.drop(1))
+    }
+
+    /**
+     * Safety-touch fallback for Epic shots: when no potting 3–4 rail path exists for the
+     * selected pocket, finds clean 3–4 rail paths that make legal first contact with the
+     * target ball (avoiding opponent ball-in-hand) and outputs the object ball's follow ray.
+     */
+    private fun solveEpicTouch(
+        cue: DetectedBall,
+        target: DetectedBall,
+        obstacles: List<DetectedBall>,
+        pocket: PocketId,
+        spinPreset: SpinPreset
+    ): ShotSolution.Valid? {
+        val minDist = cue.radius + target.radius
+        val obsClearance = minDist * 1.12f
+        val r = cue.radius
+        val ranked = mutableListOf<Pair<Float, ShotSolution.Valid>>()
+
+        fun evaluateTouchSequence(rails: List<CushionEdge>, extraRailPenalty: Float) {
+            var unfolded = target.position
+            for (i in rails.lastIndex downTo 0) {
+                unfolded = mirrorPointAcrossEdge(unfolded, rails[i], r)
+            }
+            if (rails.size >= 4 && cue.position.distanceTo(unfolded) > EPIC_4B_MAX_EST_DIST) {
+                return
+            }
+
+            val seedDir = (unfolded - cue.position).normalized()
+            val seedAngle = kotlin.math.atan2(seedDir.y.toDouble(), seedDir.x.toDouble()).toFloat()
+
+            val result = refineMultiRailLaunchAngle(
+                cueStart = cue.position,
+                ghost = target.position,
+                rails = rails,
+                seedAngle = seedAngle,
+                launchSpeed = EPIC_LAUNCH_SPEED,
+                minArrivalSpeed = EPIC_TOUCH_MIN_ARRIVAL_SPEED,
+                spinPreset = spinPreset,
+                radius = r,
+                minGhostSpeed = EPIC_TOUCH_MIN_GHOST_SPEED
+            ) ?: return
+
+            val (contacts, endError, finalDir, _) = result
+            if (endError > minDist * 0.72f) return
+
+            val lastOrigin = contacts.last().point
+            val toTarget = target.position - lastOrigin
+            val proj = toTarget.dot(finalDir)
+            val back = kotlin.math.sqrt(max(0f, minDist * minDist - endError * endError))
+            val contactDist = proj - back
+            if (contactDist < 0.02f) return
+            val contactGhost = lastOrigin + finalDir * contactDist
+            if (!isInsidePlayable(contactGhost, r * 0.95f)) return
+
+            val segs = ArrayList<Pair<Vec2, Vec2>>(contacts.size + 1)
+            var prev = cue.position
+            for (c in contacts) {
+                segs.add(prev to c.point)
+                prev = c.point
+            }
+            segs.add(prev to contactGhost)
+
+            for (idx in segs.indices) {
+                val (a, b) = segs[idx]
+                val isLast = idx == segs.lastIndex
+                if (TableGeometry.doesSegmentEnterAnyPocket(a, b, r) ||
+                    isPathBlocked(a, b, obstacles, obsClearance, skipStartDist = if (idx == 0) 0.008f else 0.002f, skipEndDist = 0.002f) ||
+                    isSingleBallBlocking(
+                        a, b, target.position,
+                        clearance = if (isLast) minDist * 0.96f else minDist * 1.02f,
+                        skipStartDist = if (idx == 0) 0.008f else 0.002f,
+                        skipEndDist = if (isLast) minDist * 0.25f else 0.002f
+                    )
+                ) {
+                    return
+                }
+            }
+
+            val impactNormal = (target.position - contactGhost).normalized()
+            val objFollowEnd = TableGeometry.clipRayToPlayfield(
+                origin = target.position,
+                dir = impactNormal,
+                minLen = 0.08f,
+                maxLen = 1.15f,
+                radius = target.radius
+            )
+            val dot = finalDir.dot(impactNormal).coerceIn(0f, 1f)
+            val cutDeg = cutAngleDeg(dot)
+            val totalDist = segs.sumOf { (a, b) -> a.distanceTo(b).toDouble() }.toFloat()
+            val minGap = segs.minOf { (a, b) -> minObstacleDistance(a, b, obstacles) }
+            val tightPenalty = if (minGap < minDist * 1.50f) (minDist * 1.50f - minGap) * 160f else 0f
+            val score = endError * 350f + totalDist * 8f + tightPenalty + extraRailPenalty
+            val firstDir = (contacts[0].point - cue.position).normalized()
+            val extEnd = TableGeometry.clipRayToPlayfield(cue.position, firstDir, minLen = 0.06f, maxLen = 0.60f, radius = r)
+
+            ranked.add(
+                score to ShotSolution.Valid(
+                    requestedPocket = pocket,
+                    shotType = ShotType.EPIC,
+                    solveTimeMs = 0f,
+                    targetBall = target,
+                    cueStart = cue.position,
+                    ghostBall = contactGhost,
+                    cueSegments = segs,
+                    extendedAimEnd = extEnd,
+                    targetSegments = listOf(target.position to objFollowEnd),
+                    cushionContacts = contacts,
+                    cutAngleDeg = cutDeg,
+                    totalDistance = totalDist,
+                    recommendedPower01 = speedToPower01(EPIC_LAUNCH_SPEED),
+                    isTouchOnly = true
+                )
+            )
+        }
+
+        for ((c1, c2, c3) in EPIC_RAIL_TRIPLES) {
+            evaluateTouchSequence(listOf(c1, c2, c3), extraRailPenalty = 0f)
+        }
+        for (quad in EPIC_FOUR_RAIL_QUADS) {
+            evaluateTouchSequence(quad, extraRailPenalty = 8f)
+        }
+
+        if (ranked.isEmpty()) return null
+        val sorted = ranked.sortedBy { it.first }.map { it.second }.take(6)
         return sorted.first().copy(alternatePaths = sorted.drop(1))
     }
 
@@ -674,7 +811,8 @@ class ShotSolver(
         launchSpeed: Float,
         minArrivalSpeed: Float,
         spinPreset: SpinPreset,
-        radius: Float
+        radius: Float,
+        minGhostSpeed: Float = 0.25f
     ): MultiRailTrace? {
         var pos = start
         var dir = Vec2(kotlin.math.cos(launchAngleRad), kotlin.math.sin(launchAngleRad))
@@ -717,7 +855,7 @@ class ShotSolver(
         val proj = toGhost.dot(dir)
         if (proj <= 0.02f) return null
         val speedAtGhost = BallCollisionModel.speedAfterDistance(speed, proj)
-        if (speedAtGhost < 0.25f) return null
+        if (speedAtGhost < minGhostSpeed) return null
 
         val closestPoint = pos + dir * proj
         val err = closestPoint.distanceTo(targetGhost)
@@ -732,7 +870,8 @@ class ShotSolver(
         launchSpeed: Float,
         minArrivalSpeed: Float,
         spinPreset: SpinPreset,
-        radius: Float
+        radius: Float,
+        minGhostSpeed: Float = 0.25f
     ): MultiRailTrace? {
         // Wider local bracket around mirror-unfold seed (±0.62 rad = ±35.5°) so strong sidespin
         // and cumulative multi-rail angle loss paths are never missed.
@@ -742,7 +881,7 @@ class ShotSolver(
         val halfSpan = 0.62f
         for (k in 0..steps) {
             val a = seedAngle - halfSpan + (2f * halfSpan * k) / steps
-            val tr = traceMultiRailSequence(cueStart, ghost, rails, a, launchSpeed, minArrivalSpeed, spinPreset, radius) ?: continue
+            val tr = traceMultiRailSequence(cueStart, ghost, rails, a, launchSpeed, minArrivalSpeed, spinPreset, radius, minGhostSpeed) ?: continue
             if (bestTrace == null || tr.endError < bestTrace.endError) {
                 bestTrace = tr
                 bestAngle = a
@@ -753,8 +892,8 @@ class ShotSolver(
         // Multi-scale local narrowing for deterministic fast convergence
         var step = 0.032f
         repeat(12) {
-            val left = traceMultiRailSequence(cueStart, ghost, rails, bestAngle - step, launchSpeed, minArrivalSpeed, spinPreset, radius)
-            val right = traceMultiRailSequence(cueStart, ghost, rails, bestAngle + step, launchSpeed, minArrivalSpeed, spinPreset, radius)
+            val left = traceMultiRailSequence(cueStart, ghost, rails, bestAngle - step, launchSpeed, minArrivalSpeed, spinPreset, radius, minGhostSpeed)
+            val right = traceMultiRailSequence(cueStart, ghost, rails, bestAngle + step, launchSpeed, minArrivalSpeed, spinPreset, radius, minGhostSpeed)
             when {
                 left != null && left.endError < current.endError && (right == null || left.endError <= right.endError) -> {
                     bestAngle -= step

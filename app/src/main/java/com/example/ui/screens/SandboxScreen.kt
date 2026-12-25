@@ -93,7 +93,7 @@ fun SandboxScreen(
             border = BorderStroke(
                 1.dp,
                 when (sol) {
-                    is ShotSolution.Valid -> PocketEmerald
+                    is ShotSolution.Valid -> if (sol.isTouchOnly) SuggestAmber else PocketEmerald
                     is ShotSolution.Impossible -> BounceCoral
                     null -> FeltBorder
                 }
@@ -106,10 +106,15 @@ fun SandboxScreen(
                         val railChain = if (sol.cushionContacts.isEmpty()) "Direct" else sol.cushionContacts.joinToString(" → ") {
                             "${it.edge.shortCode}(${"%.0f".format(it.inAngleDeg)}°→${"%.0f".format(it.outAngleDeg)}°)"
                         }
+                        val header = if (sol.isTouchOnly) {
+                            "${sol.shotType.label} TOUCH • #${sol.targetBall.id} (safety)"
+                        } else {
+                            "${sol.shotType.label} • #${sol.targetBall.id} → ${sol.requestedPocket.shortCode}"
+                        }
                         Text(
-                            text = "${sol.shotType.label} • #${sol.targetBall.id} → ${sol.requestedPocket.shortCode} • Cut ${"%.1f".format(sol.cutAngleDeg)}° • ${"%.2f".format(sol.solveTimeMs)} ms",
+                            text = "$header • Cut ${"%.1f".format(sol.cutAngleDeg)}° • ${"%.2f".format(sol.solveTimeMs)} ms",
                             style = MaterialTheme.typography.titleSmall,
-                            color = PocketEmerald
+                            color = if (sol.isTouchOnly) SuggestAmber else PocketEmerald
                         )
                         Text(
                             text = "Rails: $railChain • Suggested power: ${(sol.recommendedPower01 * 100).toInt()}%",
@@ -270,13 +275,18 @@ fun SandboxScreen(
                     // Target segments
                     sol.targetSegments.forEachIndexed { idx, (a, b) ->
                         val isBankRebound = sol.shotType == ShotType.BANK && idx > 0
+                        val segColor = when {
+                            sol.isTouchOnly -> SuggestAmber
+                            isBankRebound -> PocketEmerald
+                            else -> TargetGold
+                        }
                         drawLine(
-                            color = if (isBankRebound) PocketEmerald else TargetGold,
+                            color = segColor,
                             start = toPx(a),
                             end = toPx(b),
                             strokeWidth = 6f,
                             cap = StrokeCap.Round,
-                            pathEffect = if (isBankRebound) PathEffect.dashPathEffect(floatArrayOf(16f, 10f)) else null
+                            pathEffect = if (isBankRebound || sol.isTouchOnly) PathEffect.dashPathEffect(floatArrayOf(16f, 10f)) else null
                         )
                     }
                     // Ghost ball
